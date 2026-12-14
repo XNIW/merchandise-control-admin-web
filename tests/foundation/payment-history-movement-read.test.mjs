@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {load} from "./helpers/payment-history-harness.mjs";
-import {movementRead,movementRow,movementQuery,movementId} from "./helpers/history-movement-fixture.mjs";
+import {shopMovementRead,movementRead,movementRow,movementQuery,movementId} from "./helpers/history-movement-fixture.mjs";
 const {validateHistoryMovementRead:read,validateHistoryMovementQuery:query}=load("src/lib/payment-history/movement-read-contract.ts");
 
 test("movement totals describe the whole filtered result while the visible page has one row",()=>{
@@ -46,4 +46,18 @@ test("cursor belongs to its date/audit filter as well as its dataset and revisio
 test("a response cannot cross the requested date range or cursor snapshot",()=>{
  const q=movementQuery();q.from_date="2026-04-01";const v=movementRead();v.from_date=q.from_date;assert.throws(()=>read(v,q));
  q.from_date=null;q.after={...v.next,revision:"3"};v.from_date=null;assert.throws(()=>read(v,q));
+});
+
+test("shop movements and exports contain only operational fields; diagnostic rows require Master scope",()=>{
+ const shop=shopMovementRead(), master={...movementRead(),source_mix:"combined"};
+ assert.equal(read(shop,undefined,"shop").rows[0].gross_clp,"1000");
+ assert.equal(read(master,undefined,"master").source_mix,"combined");
+ assert.throws(()=>read(master,undefined,"shop"));
+ assert.throws(()=>read(shop,undefined,"master"));
+ assert.throws(()=>read({...master,source_mix:"unknown"},undefined,"master"));
+ const {operationalMovementExport}=load("src/lib/payment-history/movement-read-contract.ts");
+ const exported=operationalMovementExport(master);
+ assert.deepEqual(Object.keys(exported.rows[0]).sort(),["business_datetime","merchant_label","external_id","movement_kind","transaction_state","active","gross_clp","fee_clp","fee_vat_clp","net_clp"].sort());
+ assert.equal(exported.rows[0].net_clp,null);
+ assert.equal(Object.hasOwn(exported,"source_mix"),false);
 });

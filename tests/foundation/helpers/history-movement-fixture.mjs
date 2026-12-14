@@ -11,3 +11,11 @@ export function movementRead(){const row=movementRow();return {
  configured:true,coverage:"observed_records_only",dataset_id:movementId(4),revision:"4",writer_epoch:"2",writer_authority:"web",from_date:null,to_date:null,include_inactive:false,
  totals:{matched_count:"2",active_count:"2",inactive_count:"0",signed_active_gross_clp:"2000",known_active_net_clp:null,known_active_net_count:"0"},rows:[row],
  next:{dataset_id:movementId(4),revision:"4",business_ticks:row.business_ticks,id:row.id,query_key:"*/*/active"}};}
+
+export function shopMovementRead(){
+ const page=movementRead();
+ page.rows=page.rows.map(({id,merchant_label,active,business_ticks,business_datetime,gross_clp,fee_clp,fee_vat_clp,net_clp,movement_kind,transaction_state,external_id})=>({
+  id,merchant_label,active,business_ticks,business_datetime,gross_clp,fee_clp,fee_vat_clp,net_clp,movement_kind,transaction_state,external_id,
+ }));
+ return page;
+}

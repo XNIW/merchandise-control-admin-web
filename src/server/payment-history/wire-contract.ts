@@ -23,9 +23,9 @@ function receipt(value:unknown){
  if(!["apply","cancel"].includes(String(r.kind)))throw Error("history_response_invalid");for(const k of ["operation_id","batch_id","dataset_id"])id(r[k]);decimal(r.revision);decimal(r.writer_epoch);
  if(r.kind==="apply")reviewSummary(r.summary);else number(r.deactivated);return r;
 }
-export function validateHistoryResult(operation:string,value:unknown,request?:unknown):RecordValue{
+export function validateHistoryResult(operation:string,value:unknown,request?:unknown,audience?:"shop"|"master"):RecordValue{
  if(operation==="qualified_config")return validateQualifiedConfigResult(value,typeof (value as RecordValue)?.shop_id==="string"?String((value as RecordValue).shop_id):"");
- if(operation==="movements"||operation==="movements_export")return validateHistoryMovementRead(value,request===undefined?undefined:validateHistoryMovementQuery(request)) as unknown as RecordValue;
+ if(operation==="movements"||operation==="movements_export")return validateHistoryMovementRead(value,request===undefined?undefined:validateHistoryMovementQuery(request),audience) as unknown as RecordValue;
  let r:RecordValue;
  if(operation==="capabilities"){
   r=object(value,["capabilities","runtime"]);const caps=object(r.capabilities,["read","import","cancel","export","migrate"]);Object.values(caps).forEach(bool);
@@ -64,7 +64,7 @@ export function validateHistoryResult(operation:string,value:unknown,request?:un
   r=object(value,["configured","coverage","dataset_id","revision","writer_epoch","writer_authority","rows","batches"]);bool(r.configured);if(r.coverage!=="observed_records_only")throw Error("history_response_invalid");
   id(r.dataset_id,true);decimal(r.revision,true);decimal(r.writer_epoch,true);if(r.writer_authority!==null&&!["local","frozen","web"].includes(String(r.writer_authority)))throw Error("history_response_invalid");
   for(const row of array(r.rows,200)){const v=object(row,["movement_version_id","merchant_id","owner_batch_id","active","business_ticks","gross_clp","commission_clp","commission_vat_clp","net_clp","movement_kind","transaction_state","created_revision"]);for(const k of ["movement_version_id","merchant_id","owner_batch_id"])id(v[k]);bool(v.active);for(const k of ["business_ticks","gross_clp","commission_clp","commission_vat_clp","net_clp","created_revision"])decimal(v[k],k.startsWith("commission")||k==="net_clp");text(v.movement_kind,20);text(v.transaction_state,20);}
-  for(const batch of array(r.batches,50)){const b=object(batch,["batch_id","origin","state","created_revision","cancelled_revision","created_at"]);id(b.batch_id);decimal(b.created_revision);decimal(b.cancelled_revision,true);text(b.created_at,50);if(!["active","cancelled"].includes(String(b.state))||!["web_import","local_migration"].includes(String(b.origin)))throw Error("history_response_invalid");}
+  for(const batch of array(r.batches,50)){const b=object(batch,["batch_id","state","created_revision","cancelled_revision","created_at"]);id(b.batch_id);decimal(b.created_revision);decimal(b.cancelled_revision,true);text(b.created_at,50);if(!["active","cancelled"].includes(String(b.state)))throw Error("history_response_invalid");}
  }else throw Error("history_response_invalid");
  return r;
 }

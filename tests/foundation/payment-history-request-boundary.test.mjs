@@ -4,7 +4,7 @@ import {runInNewContext} from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 import {load} from "./helpers/payment-history-harness.mjs";
-import {movementRead,movementQuery} from "./helpers/history-movement-fixture.mjs";
+import {movementRead,shopMovementRead,movementQuery} from "./helpers/history-movement-fixture.mjs";
 const id=n=>`10000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const caps={capabilities:{read:true,import:true,cancel:true,export:true,migrate:true},runtime:null};
 function module(path,imports){const m={exports:{}};runInNewContext(ts.transpileModule(readFileSync(path,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{module:m,exports:m.exports,Error,Response,TextDecoder,Uint8Array,URL,require(name){if(name==="server-only")return {};if(name in imports)return imports[name];if(name==="./ledger-contract")return load("src/server/payment-history/ledger-contract.ts");if(name==="./wire-contract")return load("src/server/payment-history/wire-contract.ts");throw Error("unexpected dependency "+name);}});return m.exports;}
@@ -17,7 +17,7 @@ function setup(){
 }
 
 for(const operation of ["movements","movements_export"])test(operation+" uses only its named reader with the exact current staff scope",async()=>{
- const x=setup();x.setAnswer(op=>({data:{ok:true,shop_id:id(1),actor:{kind:"pos_staff_manager",id:id(2),session_id:id(3),credential_version:7},result:op==="capabilities"?caps:movementRead()},error:null}));
+ const x=setup();x.setAnswer(op=>({data:{ok:true,shop_id:id(1),actor:{kind:"pos_staff_manager",id:id(2),session_id:id(3),credential_version:7},result:op==="capabilities"?caps:shopMovementRead()},error:null}));
  const result=await x.boundary.historyRequest(x.access,operation,movementQuery());
  assert.equal(x.calls[0].name,"payment_history_movements_v1");assert.equal(x.calls[0].args.p_operation,operation==="movements"?"read":"export");
  assert.equal(x.calls[0].args.p_staff_web_session_id,id(3));assert.equal(x.calls[1].args.p_operation,"capabilities");
@@ -27,7 +27,7 @@ test("malformed movement scope is rejected before any privileged query",async()=
  const x=setup();await assert.rejects(()=>x.boundary.historyRequest(x.access,"movements",{...movementQuery(),actor_id:id(99)}),e=>e.code==="history_view_input_invalid");assert.equal(x.calls.length,0);
 });
 test("movement export rechecks export permission independently of read permission",async()=>{
- const x=setup();x.setAnswer(op=>({data:{ok:true,shop_id:id(1),actor:{kind:"pos_staff_manager",id:id(2),session_id:id(3),credential_version:7},result:op==="capabilities"?{...caps,capabilities:{...caps.capabilities,export:false}}:movementRead()},error:null}));
+ const x=setup();x.setAnswer(op=>({data:{ok:true,shop_id:id(1),actor:{kind:"pos_staff_manager",id:id(2),session_id:id(3),credential_version:7},result:op==="capabilities"?{...caps,capabilities:{...caps.capabilities,export:false}}:shopMovementRead()},error:null}));
  await assert.rejects(()=>x.boundary.historyRequest(x.access,"movements_export",movementQuery()),e=>e.code==="history_access_denied");
 });
 test("a changed movement snapshot is distinct from a rejected financial commit",async()=>{
@@ -51,3 +51,9 @@ for(const headers of [{Origin:"https://other.example"},{Origin:"null"},{"Sec-Fet
 test("actual chunk size is bounded independently of Content-Length",async()=>{const x=route(),r=await x.handler.POST(x.request("x".repeat(65537),{"Content-Length":"1"}));assert.equal(r.status,413);assert.equal(x.calls,0);});
 test("extra browser actor/scope fields cannot reach a trusted financial operation",async()=>{const x=route(),r=await x.handler.POST(x.request({shop_id:id(1),operation:"read",staff_id:id(9)}));assert.equal(r.status,400);assert.equal(x.calls,0);});
 test("HTTP read returns no-store and a guarded response",async()=>{const x=route(),r=await x.handler.POST(x.request({shop_id:id(1),operation:"read"}));assert.equal(r.status,200);assert.equal(r.headers.get("cache-control"),"no-store");assert.equal(x.calls,2);});
+
+test("the shop boundary rejects an overprivileged movement DTO before publication",async()=>{
+ const x=setup();
+ x.setAnswer(op=>({data:{ok:true,shop_id:id(1),actor:{kind:"pos_staff_manager",id:id(2),session_id:id(3),credential_version:7},result:op==="capabilities"?caps:movementRead()},error:null}));
+ await assert.rejects(()=>x.boundary.historyRequest(x.access,"movements",movementQuery()),/history_response_invalid/);
+});
