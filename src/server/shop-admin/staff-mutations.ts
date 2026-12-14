@@ -70,6 +70,9 @@ type ResetCredentialInput = StaffTargetInput & {
   credentialKind?: string;
 };
 
+const CANONICAL_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const BUILT_IN_STAFF_ROLE_KEYS: readonly string[] = [
   "cashier",
   "courier",
@@ -131,6 +134,7 @@ async function staffRpcResult(
   call: (
     context: PersonalStaffMutationContext,
   ) => PromiseLike<{ data: unknown; error: unknown }>,
+  expectedTargetId?: string,
 ): Promise<ShopAdminActionResult> {
   const context = await resolveShopActionContext(requestedShopId, "staff.manage");
 
@@ -151,7 +155,19 @@ async function staffRpcResult(
     });
   }
 
-  return mapShopAdminRpcResult(data);
+  const result = mapShopAdminRpcResult(data);
+  if (expectedTargetId !== undefined) {
+    const targetMatches =
+      result.shopId === context.selectedShop.shopId &&
+      result.targetId === expectedTargetId;
+    if (result.ok !== (result.code === "success") || (result.ok && !targetMatches)) {
+      return shopAdminActionResult("db_failure", {
+        ok: false,
+        shopId: context.selectedShop.shopId,
+      });
+    }
+  }
+  return result;
 }
 
 export async function createStaff(
@@ -205,9 +221,11 @@ export async function resetStaffCredential(
   input: ResetCredentialInput,
 ): Promise<StaffMutationResult> {
   const target = normalizeStaffTarget(input);
+  // Both reset RPCs return PostgreSQL's lowercase UUID representation.
+  const staffId = target.staffId.toLowerCase();
   const credentialKind = normalizeCredentialKind(input.credentialKind);
 
-  if (!target.staffId) {
+  if (!CANONICAL_UUID_PATTERN.test(staffId)) {
     return shopAdminActionResult("validation_failed", { ok: false });
   }
 
@@ -225,7 +243,7 @@ export async function resetStaffCredential(
         credentialHash,
         credentialKind,
         reason,
-        staffId: target.staffId,
+        staffId,
       }),
     (context) =>
       context.supabase.rpc("shop_staff_reset_credential", {
@@ -233,8 +251,9 @@ export async function resetStaffCredential(
         p_credential_kind: credentialKind,
         p_reason: reason,
         p_shop_id: context.selectedShop.shopId,
-        p_staff_id: target.staffId,
+        p_staff_id: staffId,
       }),
+    staffId,
   );
 
   return result.ok ? { ...result, temporaryCredential } : result;

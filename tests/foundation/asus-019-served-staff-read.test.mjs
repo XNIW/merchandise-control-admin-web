@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -27,14 +28,14 @@ function row() {
     session_invalidated_at:null,web_access_revoked_at:null,
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-02T00:00:00Z"};
 }
-function harness(change = () => {}, {error = null, throws = false, missingSession = false} = {}) {
+function harness(change = () => {}, {error = null, throws = false, missingSession = false, permissions = []} = {}) {
   const payload = {ok:true,code:"success",shop_id:SHOP,actor_staff_id:STAFF,
     staff_web_session_id:SESSION,credential_version:7,staff_accounts:[row()],
     owner_only_role_keys:["pos_admin","courier","manager"]};
   change(payload);
   const calls = [];
   const access = {status:"ready",principalKind:"pos_staff_manager",selectedShop:{shopId:SHOP},
-    principal:{staff:{staffId:STAFF},permissions:[],staffWebSession:missingSession ? null :
+    principal:{staff:{staffId:STAFF},permissions,staffWebSession:missingSession ? null :
       {sessionId:SESSION,credentialVersion:7,sessionTokenHash:"synthetic-session-binding"}}};
   const api = load("src/server/shop-admin/staff-read-model.ts", {
     "./data-access":{async resolveShopAdminDataAccess(input) {
@@ -44,8 +45,7 @@ function harness(change = () => {}, {error = null, throws = false, missingSessio
       calls.push(context);if(throws)throw Error("PRIVATE_SENTINEL");return {data:payload,error};
     }},
     "./permissions":{canShopAdmin:()=>false},
-    "./staff-web-permissions":{canStaffWebPerformShopAdminAction:()=>false,
-      hasStaffFullShopAdminWebAccess:()=>false,OWNER_ONLY_STAFF_WEB_PERMISSIONS:new Set()},
+    "./staff-web-permissions":load("src/server/shop-admin/staff-web-permissions.ts", {}),
   });
   return {api,calls,payload};
 }
@@ -100,4 +100,67 @@ test("ASUS019 staff adapter uses only the pinned lease-bound RPC", async () => {
   assert.equal(calls.length,1);assert.equal(calls[0].name,"staff_web_staff_read_v1");
   assert.deepEqual(Object.keys(calls[0].args).sort(),["p_expected_credential_version",
     "p_session_token_hash","p_shop_id","p_staff_id","p_staff_web_session_id"]);
+});
+
+test("TASK140F management requires a verified staff read, even with full access", async () => {
+  for (const ready of [true, false]) {
+    const h = harness((data) => { if (!ready) data.shop_id = STAFF; },
+      { permissions: ["shop_admin.full_access"] });
+    const page = await h.api.resolveStaffPageBundle(SHOP);
+    assert.equal(h.calls.length, 1);
+    assert.equal(page.readModel.status, ready ? "ready" : "error");
+    assert.equal(page.canManageStaff, ready);
+    assert.equal(page.canManageRolePermissions, ready);
+    assert.equal(page.canManagePosAdminRole, false);
+  }
+});
+
+const TARGET = "deafbeef-aaaa-4bac-8000-000000000019";
+async function personalReset(staffId, response = {}) {
+  const calls = [];
+  const context = load("src/server/shop-admin/action-context.ts", {
+    "@/lib/localized-number": {}, "./data-access": {}, "./permissions": {}, "./staff-web-permissions": {},
+  });
+  const api = load("src/server/shop-admin/staff-mutations.ts", {
+    "node:crypto": crypto,
+    "./staff-credentials": load("src/server/shop-admin/staff-credentials.ts", { "node:crypto": crypto }),
+    "./staff-aware-mutations": {},
+    "./action-context": { ...context, resolveShopActionContext: async () => ({
+      status: "ready", principalKind: "personal_account", selectedShop: { shopId: SHOP },
+      supabase: { async rpc(name, args) {
+        calls.push([name, args.p_shop_id, args.p_staff_id]);
+        return { error: null, data: { ok: true, code: "success", shop_id: SHOP, target_id: TARGET, ...response } };
+      } },
+    }) },
+  });
+  const result = await api.resetStaffCredential({
+    requestedShopId: SHOP, staffId, credentialKind: "pin", reason: "Synthetic reset",
+  });
+  return { calls, result };
+}
+
+test("TASK140F reset binds an uppercase input to the canonical UUID returned by PostgreSQL", async () => {
+  const { calls, result } = await personalReset(" " + TARGET.toUpperCase() + " ");
+  assert.equal(result.ok, true);
+  assert.equal(typeof result.temporaryCredential, "string");
+  assert.deepEqual(calls, [["shop_staff_reset_credential", SHOP, TARGET]]);
+});
+
+test("TASK140F reset rejects a malformed target before calling the RPC", async () => {
+  const { calls, result } = await personalReset("invalid-target");
+  assert.equal(calls.length, 0);
+  assert.equal(result.code, "validation_failed");
+  assert.equal("temporaryCredential" in result, false);
+});
+
+test("TASK140F reset withholds the one-time value on mismatched or inconsistent results", async () => {
+  for (const change of [{ shop_id: STAFF }, { target_id: STAFF }, { ok: false }, { code: "permission_denied" }]) {
+    const { result } = await personalReset(TARGET, change);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "db_failure");
+    assert.equal("temporaryCredential" in result, false);
+  }
+  const { result } = await personalReset(TARGET, { ok: false, code: "permission_denied" });
+  assert.equal(result.code, "permission_denied");
+  assert.equal("temporaryCredential" in result, false);
 });
