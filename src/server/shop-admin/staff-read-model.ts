@@ -433,10 +433,11 @@ export async function resolveStaffPageBundle(
     ? [staffBundle.ownerOnlyRoleKeys, staffBundle.readModel]
     : await Promise.all([ownerOnlyRoleKeysFromAccess(access), staffReadModelFromAccess(access)]);
 
+  const managementReady = staffBundle === null || readModel.status === "ready";
   return {
-    canManagePosAdminRole: canManagePosAdminRoleFromAccess(access),
-    canManageRolePermissions: canManageRolePermissionsFromAccess(access),
-    canManageStaff: canManageStaffFromAccess(access),
+    canManagePosAdminRole: managementReady && canManagePosAdminRoleFromAccess(access),
+    canManageRolePermissions: managementReady && canManageRolePermissionsFromAccess(access),
+    canManageStaff: managementReady && canManageStaffFromAccess(access),
     ownerOnlyRoleKeys,
     readModel,
   };
