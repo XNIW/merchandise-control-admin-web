@@ -2,7 +2,7 @@ begin;
 set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(37);
+select plan(47);
 select has_function('public','payment_history_movements_v1',array['uuid','text','jsonb','uuid','uuid','text','integer'],'movement reader is a named RPC');
 select ok(not has_function_privilege('anon','public.payment_history_movements_v1(uuid,text,jsonb,uuid,uuid,text,integer)','EXECUTE'),'anonymous cannot read financial movements');
 select ok(has_function_privilege('authenticated','public.payment_history_movements_v1(uuid,text,jsonb,uuid,uuid,text,integer)','EXECUTE'),'personal accounts use their authenticated SQL actor');
@@ -84,9 +84,56 @@ select is(pg_temp.movement()->>'configured','true','denied export does not disab
 set local role postgres;
 select is((select count(*) from public.pos_sales where shop_id='10000000-0000-4000-8000-000000083019'),0::bigint,'all reader operations leave native sales untouched');
 select is((select count(*) from public.payment_history_receipts where shop_id='10000000-0000-4000-8000-000000083019'),0::bigint,'all reader operations create no financial receipt');
+select ok(not has_function_privilege('authenticated','app_private.payment_history_movements_v1(uuid,text,jsonb,uuid,uuid,text,integer)','execute'),'private financial reader is not directly executable');
+select ok(not has_function_privilege('service_role','app_private.payment_history_request_v1(uuid,text,jsonb,uuid,uuid,text,integer)','execute'),'private legacy request implementation is not granted to web roles');
+set local role service_role;
+select ok(not ((pg_temp.movement()#>'{rows,0}') ?| array['batch_origin','batch_id','source_sha256','source_row','source_sheet','timestamp_raw','time_evidence_reference','external_namespace']),'shop movement fields exclude reconciliation details');
+select throws_ok($$select pg_temp.movement(op=>'master_read')$$,'42501','payment_history_permission_denied','staff cannot select the Master projection');
+set local role postgres;
 update public.staff_web_sessions set status='revoked',revoked_at=clock_timestamp() where staff_web_session_id='30000000-0000-4000-8000-000000083019';
 set local role service_role;
 select throws_ok($$select pg_temp.movement()$$,'42501','payment_history_permission_denied','revoked web lease prevents movement read');
 select is(pg_temp.marker()->>'code','permission_denied','revoked web lease also stops marker discovery');
+
+set local role postgres;
+insert into auth.users(instance_id,id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at) values('00000000-0000-0000-0000-000000000000','80000000-0000-4000-8000-000000083019','authenticated','authenticated','qualified-master@example.invalid','{}','{}',clock_timestamp(),clock_timestamp());
+insert into public.profiles(profile_id,display_name,profile_status) values('80000000-0000-4000-8000-000000083019','Synthetic Master','active') on conflict(profile_id) do update set profile_status='active',disabled_at=null;
+insert into auth.sessions(id,user_id,created_at,updated_at,not_after) values('90000000-0000-4000-8000-000000083019','80000000-0000-4000-8000-000000083019',clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '1 hour');
+insert into public.platform_admins(profile_id,status) values('80000000-0000-4000-8000-000000083019','active');
+select set_config('request.jwt.claims',jsonb_build_object('role','authenticated','sub','80000000-0000-4000-8000-000000083019','session_id','90000000-0000-4000-8000-000000083019','exp',floor(extract(epoch from clock_timestamp()+interval '1 hour')))::text,true);
+set local role authenticated;
+select is(public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_read','{"from_date":"2026-03-01","to_date":"2026-03-31","include_inactive":false,"page_size":50,"after":null}')#>>'{result,source_mix}','imported','Master gets the source classification for the selected period and shop');
+select ok((public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_export','{"from_date":null,"to_date":null,"include_inactive":false,"page_size":1,"after":null}')#>'{result,rows,0}') ?& array['batch_origin','source_sheet','source_sha256','time_evidence_reference'],'Master export retains original diagnostic fields');
+set local role postgres;
+insert into public.shop_devices (shop_device_id,shop_id,device_identifier,device_type,display_name,status)
+values ('40000000-0000-4000-8000-000000083019','10000000-0000-4000-8000-000000083019','MOVEMENT019-DEVICE-083019','pos','MOVEMENT019 Sales Device 083019','active');
+insert into public.pos_device_credentials (pos_device_credential_id,shop_id,shop_device_id,staff_id,
+ token_hash,staff_credential_version,status,issued_at,expires_at)
+values ('50000000-0000-4000-8000-000000083019','10000000-0000-4000-8000-000000083019','40000000-0000-4000-8000-000000083019','20000000-0000-4000-8000-000000083019',
+ 'sha256:'||md5('MOVEMENT019-credential-083019')||md5('MOVEMENT019-credential-083019'),1,'active',now()-interval '1 hour',now()+interval '1 day');
+insert into public.pos_sessions (pos_session_id,shop_id,shop_device_id,staff_id,pos_device_credential_id,
+ session_token_hash,staff_credential_version,status,issued_at,expires_at)
+values ('60000000-0000-4000-8000-000000083019','10000000-0000-4000-8000-000000083019','40000000-0000-4000-8000-000000083019','20000000-0000-4000-8000-000000083019','50000000-0000-4000-8000-000000083019',
+ 'sha256:'||md5('MOVEMENT019-session-083019')||md5('MOVEMENT019-session-083019'),1,'active',now()-interval '30 minutes',now()+interval '8 hours');
+insert into public.pos_sales_sync_batches (pos_sales_sync_batch_id,shop_id,shop_code,shop_device_id,
+ staff_id,pos_session_id,client_batch_id,idempotency_key,payload_hash,sale_count,line_count,status)
+values ('70000000-0000-4000-8000-000000083019','10000000-0000-4000-8000-000000083019','MOVEMENT019','40000000-0000-4000-8000-000000083019','20000000-0000-4000-8000-000000083019','60000000-0000-4000-8000-000000083019',
+ 'MOVEMENT019-BATCH-083019','MOVEMENT019-BATCH-083019','sha256:'||repeat('a',64),1,1,'accepted');
+insert into public.pos_sales (pos_sale_id,pos_sales_sync_batch_id,shop_id,shop_code,shop_device_id,staff_id,pos_session_id,
+ client_sale_id,idempotency_key,payload_hash,sale_number,occurred_at,business_date,currency,
+ subtotal,discount_total,tax_total,total,status,business_kind,gross_amount_clp,discount_amount_clp,net_amount_clp,fiscal_status,created_at,updated_at)
+values ('80000000-0000-4000-8000-000000083019','70000000-0000-4000-8000-000000083019','10000000-0000-4000-8000-000000083019','MOVEMENT019','40000000-0000-4000-8000-000000083019','20000000-0000-4000-8000-000000083019','60000000-0000-4000-8000-000000083019',
+ 'MOVEMENT019-SALE-146201','MOVEMENT019-SALE-146201','sha256:'||repeat('b',64),'MOVEMENT019-SALE-146201',
+ '2026-03-10T12:00:00.123456Z','2026-03-10','CLP',11.49,1.49,0,9.49,'accepted','sale',100,0,100,'not_required','2026-03-10T00:00:00Z','2026-03-10T00:00:00Z');
+set local role authenticated;
+select is(public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_read','{"from_date":"2026-03-01","to_date":"2026-03-31","include_inactive":false,"page_size":1,"after":null}')#>>'{result,source_mix}','combined','Master sees both sources across the whole period');
+select is(public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_read','{"from_date":"2026-03-10","to_date":"2026-03-10","include_inactive":false,"page_size":1,"after":null}')#>>'{result,source_mix}','pos_receipt','Master sees accepted POS receipts only');
+select is(public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_read','{"from_date":"2026-03-11","to_date":"2026-03-11","include_inactive":false,"page_size":1,"after":null}')#>>'{result,source_mix}','none','Master sees no observed sources');
+set local role postgres;
+update public.platform_admins set status='revoked',revoked_at=clock_timestamp() where profile_id='80000000-0000-4000-8000-000000083019';
+set local role authenticated;
+select throws_ok($$select public.payment_history_movements_v1('10000000-0000-4000-8000-000000083019','master_read','{}')$$,'42501','payment_history_permission_denied','revoked Master cannot read technical history');
+set local role postgres;
+
 select * from finish();
 rollback;

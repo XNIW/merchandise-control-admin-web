@@ -33,7 +33,7 @@ export async function demandHistoryAccess(shopId:string,options:{master?:boolean
 }
 // The service client is contained here. No table adapter or arbitrary RPC name
 // can be selected by the browser. SQL acquires the actual historical capability.
-export async function historyRequest(access:HistoryAccess,operation:HistoryOperation,payload:Json={}){
+export async function historyRequest(access:HistoryAccess,operation:HistoryOperation,payload:Json={},masterMode=false){
  if(!HISTORY_OPERATIONS.includes(operation))throw new HistoryRequestError("history_operation_invalid",400);
  const movement=operation==="movements"||operation==="movements_export";
  if(movement){try{payload=validateHistoryMovementQuery(payload) as unknown as Json;}catch{throw new HistoryRequestError("history_view_input_invalid",400);}}
@@ -42,7 +42,8 @@ export async function historyRequest(access:HistoryAccess,operation:HistoryOpera
  if(staff&&!session)throw new HistoryRequestError("history_session_expired",403);
  const db=access.principalKind==="personal_account"?access.supabase:createSupabaseAdminClient();
  if(!db)throw new HistoryRequestError("history_unavailable",503);
- const {data,error}=await db.rpc(movement?"payment_history_movements_v1":"payment_history_request_v1",{p_shop_id:access.selectedShop.shopId,p_operation:movement?(operation==="movements_export"?"export":"read"):operation,p_payload:payload,
+ const movementAction = operation === "movements_export" ? "export" : "read";
+ const {data,error}=await db.rpc(movement?"payment_history_movements_v1":"payment_history_request_v1",{p_shop_id:access.selectedShop.shopId,p_operation:movement?(masterMode?"master_"+movementAction:movementAction):operation,p_payload:payload,
   ...(staff&&session?{p_staff_id:staff.staff.staffId,p_staff_web_session_id:session.sessionId,p_session_token_hash:session.sessionTokenHash,p_credential_version:session.credentialVersion}:{})});
  if(error){
   const code=error.code==="42501"?"history_access_denied":error.code==="23505"?"history_idempotency_conflict":error.code==="40001"?(movement?"history_view_changed":"history_review_changed"):error.code==="PGRST202"||error.code==="42883"?"history_unavailable":error.code==="54000"?"history_capacity":error.code==="55000"||error.code?.startsWith("22")?"history_input_invalid":"history_unavailable";
@@ -61,7 +62,8 @@ export async function historyRequest(access:HistoryAccess,operation:HistoryOpera
   const required=["commit","review","configure","start","upload_create","upload_ready","cancel_job","resume_job","evidence","merchant","qualified_config"].includes(operation)?"import":operation==="cancel_batch"?"cancel":operation==="export"||operation==="movements_export"?"export":operation==="permissions"?"migrate":"read";
   if(!record(fresh.capabilities)||fresh.capabilities[required]!==true)throw new HistoryRequestError("history_access_denied",403);
  }
- try{if(operation==="qualified_config"&&data.result.shop_id!==access.selectedShop.shopId)throw Error();return validateHistoryResult(operation,data.result,payload);}catch{throw new HistoryRequestError("history_response_invalid",503);}
+ if(movement && masterMode) await demandMasterHistoryAccess(access.selectedShop.shopId);
+ try{if(operation==="qualified_config"&&data.result.shop_id!==access.selectedShop.shopId)throw Error();return validateHistoryResult(operation,data.result,payload,masterMode?"master":"shop");}catch{throw new HistoryRequestError("history_response_invalid",503);}
 }
 export async function historyUploadUrl(access:HistoryAccess,result:Record<string,unknown>){
  const id=typeof result.upload_id==="string"?demandUuid(result.upload_id):null;
