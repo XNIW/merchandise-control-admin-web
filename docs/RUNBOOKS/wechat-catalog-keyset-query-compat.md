@@ -37,7 +37,16 @@ names up to 240 UTF-16 units. It now uses `CATALOG_TEXT_LIMITS.productName`; JS
 `.length` matches the SQL `catalog_text_utf16_length_v1` contract. Cursor text is
 forwarded unchanged, including an empty string. No business-write limit changes.
 
-## Build compatibility boundary
+## Build compatibility update, 15 December 2026
+
+The Cloudflare adapter 1.20.20 uses the upstream OpenNext AWS 4.2.2 request
+handler. The handler takes the browser-visible URL from the original encoded
+path and search. It passes decoded destination query values separately as
+`invokeQuery`. The build no longer modifies the installed adapter. The
+adapter and workerd tests exercise this path directly, including repeated
+query parameters, rewrites and the actual catalog route.
+
+## Historical build compatibility boundary for adapter 1.20.2
 
 `scripts/cloudflare-query-compat.mjs` is invoked only by the existing Cloudflare
 build wrapper. It pins installed AWS adapter 4.1.0, Cloudflare adapter 1.20.2 and
