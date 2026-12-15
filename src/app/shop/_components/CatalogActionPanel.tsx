@@ -542,8 +542,18 @@ function ProductFields({
       <TextInput label={t("Item number")} name="itemNumber" />
       <CreatableSupplierField suppliers={suppliers} />
       <CreatableCategoryField categories={categories} />
-      <TextInput label={t("Purchase price")} name="purchasePrice" type="number" />
-      <TextInput label={t("Retail price")} name="retailPrice" type="number" />
+      <TextInput
+        label={t("Purchase price")}
+        name="purchasePrice"
+        step={0.01}
+        type="number"
+      />
+      <TextInput
+        label={t("Retail price")}
+        name="retailPrice"
+        step={0.01}
+        type="number"
+      />
       <TextInput label={t("Stock quantity")} name="stockQuantity" step="any" type="number" />
     </>
   );

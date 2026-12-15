@@ -3,10 +3,7 @@ import {
   canonicalizeCatalogDisplayText,
   validateCatalogIdentityText,
 } from "./catalog-text-policy.ts";
-import {
-  parseLocalizedNumberText,
-  parseNumberInputText,
-} from "./localized-number.ts";
+import { parseNumberInputText } from "./localized-number.ts";
 
 export type ProductDraft = {
   barcode: string;
@@ -91,12 +88,12 @@ function canonicalIdentityValue(
     : `accepted:${result.value}`;
 }
 
-function canonicalNumberValue(value: string, parseNumber = parseLocalizedNumberText) {
+function canonicalNumberValue(value: string) {
   if (!value.trim()) {
     return "empty";
   }
 
-  const parsed = parseNumber(value);
+  const parsed = parseNumberInputText(value);
 
   return Number.isFinite(parsed) ? `number:${String(parsed)}` : `rejected:${value}`;
 }
@@ -140,9 +137,8 @@ function canonicalProductDraftField(
       );
     case "purchasePrice":
     case "retailPrice":
-      return canonicalNumberValue(value);
     case "stockQuantity":
-      return canonicalNumberValue(value, parseNumberInputText);
+      return canonicalNumberValue(value);
   }
 }
 
