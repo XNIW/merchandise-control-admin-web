@@ -370,6 +370,30 @@ test("TASK-137 finalize and remove require opaque UUIDs", () => {
   );
 });
 
+test("TASK-137 image writes canonicalize validated IDs and reject absent remove versions", () => {
+  const shopId = "abcd1234-0000-4000-8000-000000000137";
+  const productId = "abcd2345-0000-4000-8000-000000000137";
+  const versionId = "abcd3456-0000-4000-8000-000000000137";
+  const input = {
+    shopId: shopId.toUpperCase(),
+    productId: productId.replace("abcd", "AbCd"),
+  };
+  const main = { bytes: 800, height: 640, mimeType: "image/jpeg", sha256: "a".repeat(64), width: 960 };
+  const thumb = { ...main, height: 256, width: 384 };
+
+  assert.deepEqual(parseProductImageIntentInput({ ...input, main, thumb }), {
+    shopId, productId, main, thumb,
+  });
+  assert.deepEqual(parseProductImageFinalizeInput({ ...input, versionId: versionId.toUpperCase() }), {
+    shopId, productId, versionId,
+  });
+  assert.deepEqual(parseProductImageRemoveInput({ ...input, expectedVersionId: versionId.toUpperCase() }), {
+    shopId, productId, versionId, expectedVersionId: versionId,
+  });
+  assert.equal(parseProductImageRemoveInput(input), null);
+  assert.equal(parseProductImageRemoveInput({ ...input, expectedVersionId: null }), null);
+});
+
 test("TASK-137 read contract is bounded to private references", () => {
   const ref = {
     productId: PRODUCT_ID,
@@ -391,6 +415,30 @@ test("TASK-137 read contract is bounded to private references", () => {
       ),
       shopId: SHOP_ID,
     }),
+    null,
+  );
+});
+
+test("TASK-137 read contract canonicalizes UUID case and keeps reference order", () => {
+  const shopId = "abcd1234-0000-4000-8000-000000000137";
+  const productId = "abcd2345-0000-4000-8000-000000000137";
+  const versionId = "abcd3456-0000-4000-8000-000000000137";
+  const thumb = { productId, variant: "thumb", versionId };
+  const main = { productId, variant: "main", versionId };
+
+  assert.deepEqual(
+    parseProductImageReadInput({
+      shopId: shopId.toUpperCase(),
+      refs: [
+        thumb,
+        { ...main, productId: productId.toUpperCase() },
+        { ...thumb, versionId: versionId.replace("abcd", "aBcD") },
+      ],
+    }),
+    { shopId, refs: [thumb, main, thumb] },
+  );
+  assert.equal(
+    parseProductImageReadInput({ shopId, refs: [{ ...thumb, versionId: "not-an-id" }] }),
     null,
   );
 });

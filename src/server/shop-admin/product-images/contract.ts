@@ -130,8 +130,8 @@ export function parseProductImageIntentInput(
 
   return {
     main,
-    productId: value.productId,
-    shopId: value.shopId,
+    productId: value.productId.toLowerCase(),
+    shopId: value.shopId.toLowerCase(),
     thumb,
   };
 }
@@ -149,9 +149,9 @@ export function parseProductImageFinalizeInput(
   }
 
   return {
-    productId: value.productId,
-    shopId: value.shopId,
-    versionId: value.versionId,
+    productId: value.productId.toLowerCase(),
+    shopId: value.shopId.toLowerCase(),
+    versionId: value.versionId.toLowerCase(),
   };
 }
 
@@ -167,11 +167,12 @@ export function parseProductImageRemoveInput(
     return null;
   }
 
+  const expectedVersionId = value.expectedVersionId.toLowerCase();
   return {
-    expectedVersionId: value.expectedVersionId,
-    productId: value.productId,
-    shopId: value.shopId,
-    versionId: value.expectedVersionId,
+    expectedVersionId,
+    productId: value.productId.toLowerCase(),
+    shopId: value.shopId.toLowerCase(),
+    versionId: expectedVersionId,
   };
 }
 
@@ -201,13 +202,13 @@ export function parseProductImageReadInput(
     }
 
     refs.push({
-      productId: candidate.productId,
+      productId: candidate.productId.toLowerCase(),
       variant: candidate.variant,
-      versionId: candidate.versionId,
+      versionId: candidate.versionId.toLowerCase(),
     });
   }
 
-  return { refs, shopId: value.shopId };
+  return { refs, shopId: value.shopId.toLowerCase() };
 }
 
 async function readBoundedBody(request: Request) {
