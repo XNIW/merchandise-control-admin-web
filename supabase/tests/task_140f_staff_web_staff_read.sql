@@ -5,7 +5,7 @@ set local search_path=public,extensions;
 select plan(12);
 create temp table fixture140f as select gen_random_uuid() shop,gen_random_uuid() other_shop,
   gen_random_uuid() actor,gen_random_uuid() target,gen_random_uuid() suspended,
-  gen_random_uuid() protected_target,gen_random_uuid() actor_session,
+  gen_random_uuid() protected_target,gen_random_uuid() actor_session,gen_random_uuid() foreign_staff,
   'T140F_'||upper(substr(replace(gen_random_uuid()::text,'-',''),1,12)) code,
   'sha256:'||encode(extensions.gen_random_bytes(32),'hex') token_hash,
   '$scrypt-v1$n=16384,r=8,p=1,l=64$'||encode(extensions.gen_random_bytes(16),'hex')||'$'||encode(extensions.gen_random_bytes(64),'hex') hash;
@@ -20,7 +20,8 @@ insert into public.staff_accounts(staff_id,shop_id,staff_code,display_name,role_
 select actor,shop,'ACTOR','TASK140F actor','manager','active','pin',hash,now(),'active',1,false from fixture140f
 union all select target,shop,'TARGET','TASK140F target','manager','active','pin',hash,now(),'active',1,false from fixture140f
 union all select suspended,shop,'SUSPENDED','TASK140F suspended','manager','suspended','pin',hash,now(),'active',1,false from fixture140f
-union all select protected_target,shop,'PROTECTED','TASK140F protected','pos_admin','active','pin',hash,now(),'active',1,false from fixture140f;
+union all select protected_target,shop,'PROTECTED','TASK140F protected','pos_admin','active','pin',hash,now(),'active',1,false from fixture140f
+union all select foreign_staff,other_shop,'FOREIGN','TASK140F foreign shop','manager','active','pin',hash,now(),'active',1,false from fixture140f;
 insert into public.staff_web_sessions(staff_web_session_id,shop_id,staff_id,session_token_hash,staff_credential_version,status,issued_at,expires_at)
 select actor_session,shop,actor,token_hash,1,'active',now()-interval '1 minute',now()+interval '1 hour' from fixture140f;
 set local request.jwt.claim.role = 'service_role';

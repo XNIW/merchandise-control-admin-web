@@ -82,12 +82,18 @@ $definition$;
       and md5(prosrc) = 'fcdb20fbb3d87cf31e3117ffb1e59ba4'
       and proargnames = array['p_shop_id','p_staff_id','p_staff_web_session_id','p_session_token_hash','p_expected_credential_version']
       and prorettype = 'jsonb'::regtype
+      and prokind = 'f'
+      and prolang = (select oid from pg_language where lanname = 'plpgsql')
+      and not proretset
+      and not proisstrict
+      and pronargdefaults = 0
       and prosecdef
       and provolatile = 'v'
+      and proparallel = 'u'
       and proconfig = array['search_path=""']
-      and not has_function_privilege('anon', oid, 'execute')
-      and not has_function_privilege('authenticated', oid, 'execute')
-      and has_function_privilege('service_role', oid, 'execute')
+      and pg_get_userbyid(proowner) = 'postgres'
+      and cardinality(proacl) = 2
+      and proacl @> array['postgres=X/postgres'::aclitem, 'service_role=X/postgres'::aclitem]
   ) then
     raise exception 'Unexpected staff web reader definition or execute authority';
   end if;
