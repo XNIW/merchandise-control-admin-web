@@ -88,11 +88,20 @@ test("product editor submits its loaded revision and exposes recoverable conflic
 
 test("catalog form actions parse prices and stock as HTML number inputs", () => {
   const actions = read("src/app/shop/actions.ts");
+  const createPanel = read("src/app/shop/_components/CatalogActionPanel.tsx");
 
   for (const field of ["purchasePrice", "retailPrice", "stockQuantity"]) {
     assert.match(
       actions,
       new RegExp(`optionalFormNumber\\(formData, "${field}", parseNumberInputText\\)`),
+      field,
+    );
+  }
+
+  for (const field of ["purchasePrice", "retailPrice"]) {
+    assert.match(
+      createPanel,
+      new RegExp(`name="${field}"\\s+step=\\{0\\.01\\}\\s+type="number"`),
       field,
     );
   }
