@@ -5,6 +5,18 @@ const LETTER_PATTERN =
   /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u4E00-\u9FFF]/;
 const UNSUPPORTED_NUMBER_CHARACTER_PATTERN = /[^\d\s,.-]/;
 
+// HTML number inputs serialize a locale-independent decimal (or exponent).
+export function parseNumberInputText(value: string) {
+  const raw = value.trim();
+
+  if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) {
+    return Number.NaN;
+  }
+
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
 export function parseLocalizedNumberText(value: string) {
   const normalized = value
     .trim()

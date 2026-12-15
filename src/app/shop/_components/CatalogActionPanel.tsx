@@ -186,6 +186,7 @@ function TextInput({
   maxLength,
   name,
   required,
+  step,
   type = "text",
 }: {
   description?: string;
@@ -194,6 +195,7 @@ function TextInput({
   maxLength?: number;
   name: string;
   required?: boolean;
+  step?: number | "any";
   type?: string;
 }) {
   return (
@@ -205,6 +207,7 @@ function TextInput({
         maxLength={maxLength}
         name={name}
         required={required}
+        step={step}
         type={type}
       />
       {description ? (
@@ -541,7 +544,7 @@ function ProductFields({
       <CreatableCategoryField categories={categories} />
       <TextInput label={t("Purchase price")} name="purchasePrice" type="number" />
       <TextInput label={t("Retail price")} name="retailPrice" type="number" />
-      <TextInput label={t("Stock quantity")} name="stockQuantity" type="number" />
+      <TextInput label={t("Stock quantity")} name="stockQuantity" step="any" type="number" />
     </>
   );
 }
