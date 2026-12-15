@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { parseNumberInputText } from "@/lib/localized-number";
 import {
   archiveCategory,
   archiveCategoryWithStrategy,
@@ -110,7 +111,7 @@ function catalogProductInput(formData: FormData) {
     requestedShopId: requestedShopId(formData),
     retailPrice: optionalFormNumber(formData, "retailPrice"),
     secondProductName: optionalFormString(formData, "secondProductName"),
-    stockQuantity: optionalFormNumber(formData, "stockQuantity"),
+    stockQuantity: optionalFormNumber(formData, "stockQuantity", parseNumberInputText),
     supplierId: optionalFormString(formData, "supplierId"),
   };
 }

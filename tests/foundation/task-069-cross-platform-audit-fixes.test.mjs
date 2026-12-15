@@ -55,6 +55,20 @@ test("TASK-069 localized number parsing handles CLP and thousands separators con
   assert.equal(Number.isNaN(parseLocalizedNumberText("1_234")), true);
 });
 
+test("catalog HTML number fields preserve decimal quantity without interpreting grouping", () => {
+  const { parseNumberInputText } = loadTypeScriptModule(
+    "src/lib/localized-number.ts",
+  );
+
+  assert.equal(parseNumberInputText("7.375"), 7.375);
+  assert.equal(parseNumberInputText("7375"), 7375);
+  assert.equal(parseNumberInputText(".375"), 0.375);
+  assert.equal(parseNumberInputText("7.375e-1"), 0.7375);
+  for (const invalid of ["7,375", "1.234.567", "CLP 7", "0xff", "1e999", ""]) {
+    assert.equal(Number.isNaN(parseNumberInputText(invalid)), true, invalid);
+  }
+});
+
 test("TASK-069 product detail uses exact server-side catalog lookup, not the first read-model page", () => {
   const sectionData = readProjectFile(
     "src/server/shop-admin/shop-section-data.ts",

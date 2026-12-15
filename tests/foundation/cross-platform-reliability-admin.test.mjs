@@ -136,6 +136,14 @@ test("product conflict rebase uses server-equivalent field canonicalization", as
     "Local name",
   );
   assert.equal(rebaseProductDraft(base, latest, locallyEdited).retailPrice, "1.3");
+  assert.equal(
+    rebaseProductDraft(
+      { ...base, stockQuantity: 7375 },
+      latest,
+      { ...locallyEdited, stockQuantity: "7.375" },
+    ).stockQuantity,
+    "7.375",
+  );
 });
 
 test("supplier apply is non-interruptible, visible and double-submit safe", () => {

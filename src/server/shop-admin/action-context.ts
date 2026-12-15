@@ -175,14 +175,18 @@ export function optionalFormString(formData: FormData, key: string) {
   return value.length > 0 ? value : undefined;
 }
 
-export function optionalFormNumber(formData: FormData, key: string) {
+export function optionalFormNumber(
+  formData: FormData,
+  key: string,
+  parseNumber = parseLocalizedNumberText,
+) {
   const raw = optionalFormString(formData, key);
 
   if (raw === undefined) {
     return undefined;
   }
 
-  const value = parseLocalizedNumberText(raw);
+  const value = parseNumber(raw);
 
   return Number.isFinite(value) ? value : Number.NaN;
 }
