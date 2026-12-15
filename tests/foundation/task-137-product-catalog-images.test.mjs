@@ -395,6 +395,30 @@ test("TASK-137 read contract is bounded to private references", () => {
   );
 });
 
+test("TASK-137 read contract canonicalizes UUID case and keeps reference order", () => {
+  const shopId = "abcd1234-0000-4000-8000-000000000137";
+  const productId = "abcd2345-0000-4000-8000-000000000137";
+  const versionId = "abcd3456-0000-4000-8000-000000000137";
+  const thumb = { productId, variant: "thumb", versionId };
+  const main = { productId, variant: "main", versionId };
+
+  assert.deepEqual(
+    parseProductImageReadInput({
+      shopId: shopId.toUpperCase(),
+      refs: [
+        thumb,
+        { ...main, productId: productId.toUpperCase() },
+        { ...thumb, versionId: versionId.replace("abcd", "aBcD") },
+      ],
+    }),
+    { shopId, refs: [thumb, main, thumb] },
+  );
+  assert.equal(
+    parseProductImageReadInput({ shopId, refs: [{ ...thumb, versionId: "not-an-id" }] }),
+    null,
+  );
+});
+
 test("TASK-137 bounded JSON reader rejects wrong media type and oversized bodies", async () => {
   assert.equal(
     await readProductImageJson(

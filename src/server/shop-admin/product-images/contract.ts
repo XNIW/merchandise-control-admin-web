@@ -201,13 +201,13 @@ export function parseProductImageReadInput(
     }
 
     refs.push({
-      productId: candidate.productId,
+      productId: candidate.productId.toLowerCase(),
       variant: candidate.variant,
-      versionId: candidate.versionId,
+      versionId: candidate.versionId.toLowerCase(),
     });
   }
 
-  return { refs, shopId: value.shopId };
+  return { refs, shopId: value.shopId.toLowerCase() };
 }
 
 async function readBoundedBody(request: Request) {
