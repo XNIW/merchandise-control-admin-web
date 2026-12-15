@@ -3,7 +3,7 @@ begin;
 set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(10);
+select plan(12);
 
 insert into auth.users (
   instance_id, id, aud, role, email, raw_app_meta_data, raw_user_meta_data,
@@ -72,6 +72,19 @@ select ok(
     and not has_function_privilege('authenticated', 'public.product_image_record_cleanup(uuid,text,uuid,uuid,uuid,boolean,text,text)', 'EXECUTE')
     and not has_function_privilege('anon', 'public.product_image_record_cleanup(uuid,text,uuid,uuid,uuid,boolean,text,text)', 'EXECUTE'),
   'cleanup recording remains server-only'
+);
+
+select throws_ok(
+  $$update public.shop_inventory_sources
+    set verified_at = null where shop_id = '72000000-0000-4000-8000-000000000137'$$,
+  '22023', 'active catalog mapping must be verified',
+  'an active image cleanup mapping cannot be made unverified'
+);
+select throws_ok(
+  $$insert into public.shop_inventory_sources (shop_id, mapping_state)
+    values ('72000000-0000-4000-8000-000000000137', 'not_configured')$$,
+  '55000', 'unresolved source cannot coexist with verified catalog mapping',
+  'an unresolved source cannot be added alongside the cleanup mapping'
 );
 
 set local role authenticated;

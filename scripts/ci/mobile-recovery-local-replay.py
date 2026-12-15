@@ -18,7 +18,7 @@ NATIVE_EMPTY = '20261108051044_asus_019_native_empty_catalog_scope.sql'
 NATIVE_EMPTY_SHA = 'af69667d6e8e9988a833c4cb2b818c4378061cbc6869c4821b29aa5e64e379ce'
 NATIVE_EMPTY_BODY_MD5 = '9622c4d3a4c793a7803d730b8a8c51d4'
 REVIEWED_EXTENSIONS = {
-    '20261215062700_product_image_cleanup_mapped_legacy.sql': {'sha256':'af25e004d2a00840e34294a9d4806761d7e0418de0d1adbbc601fc11dab4044e','additionalAssertions':10,'testFile':'supabase/tests/task_137_product_image_legacy_cleanup.sql'},
+    '20261215062700_product_image_cleanup_mapped_legacy.sql': {'sha256':'1d721732d1c9b4ee7d448c75980c8a97d90e1664b02cdf74f27a7daa040d4823','additionalAssertions':12,'testFile':'supabase/tests/task_137_product_image_legacy_cleanup.sql'},
     '20261215053358_restore_staff_web_staff_read_contract.sql': {'sha256':'015a08f18d7e7db3e9f9263e7ff80f51614898928c8b87418861b8ce7c137a79','additionalAssertions':12,'testFile':'supabase/tests/task_140f_staff_web_staff_read.sql'},
     '20261214175203_history_movement_diagnostic_visibility.sql': {'sha256':'74eee504cae4e74de3ca05b87909a5d88885133a929b6343017ac895c33389c0','additionalAssertions':10,'testFile':'supabase/tests/asus019_payment_history_movement_read.sql','extendsTestOf':'20261110213924_payment_history_movement_read_and_marker.sql'},
     '20261202104646_payment_history_baseline_apply_narrow_rows_v1.sql': {'sha256':'3fa07ae99d35ddbd7b22bb8bd0740488c0fd9af0a751a818a13b4769bf802974','additionalAssertions':1,'testFile':'supabase/tests/asus019_payment_history_device_baseline_pipeline.sql','extendsTestOf':'20261119041341_payment_history_migration_movement_point_lookup_v1.sql'},

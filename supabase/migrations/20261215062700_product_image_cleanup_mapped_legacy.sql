@@ -44,19 +44,8 @@ begin
   select product.* into v_product
   from public.inventory_products product
   where product.id = p_product_id
-    and (
-      product.shop_id = p_shop_id
-      or (
-        product.shop_id is null
-        and exists (
-          select 1
-          from public.shop_inventory_sources source
-          where source.shop_id = p_shop_id
-            and source.owner_user_id = product.owner_user_id
-            and source.mapping_state = 'mapped'
-            and source.disabled_at is null
-        )
-      )
+    and app_private.product_image_product_is_in_shop_for_cleanup_v1(
+      product.id, p_shop_id
     )
   for update;
 
