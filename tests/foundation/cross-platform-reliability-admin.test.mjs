@@ -86,6 +86,18 @@ test("product editor submits its loaded revision and exposes recoverable conflic
   assert.match(mutations, /p_expected_updated_at: expectedUpdatedAt/);
 });
 
+test("catalog form actions parse prices and stock as HTML number inputs", () => {
+  const actions = read("src/app/shop/actions.ts");
+
+  for (const field of ["purchasePrice", "retailPrice", "stockQuantity"]) {
+    assert.match(
+      actions,
+      new RegExp(`optionalFormNumber\\(formData, "${field}", parseNumberInputText\\)`),
+      field,
+    );
+  }
+});
+
 test("product conflict rebase uses server-equivalent field canonicalization", async () => {
   const { productDraftFromProduct, rebaseProductDraft } = await import(
     "../../src/lib/product-draft-rebase.ts"
@@ -136,14 +148,22 @@ test("product conflict rebase uses server-equivalent field canonicalization", as
     "Local name",
   );
   assert.equal(rebaseProductDraft(base, latest, locallyEdited).retailPrice, "1.3");
-  assert.equal(
-    rebaseProductDraft(
-      { ...base, stockQuantity: 7375 },
-      latest,
-      { ...locallyEdited, stockQuantity: "7.375" },
-    ).stockQuantity,
-    "7.375",
-  );
+  for (const field of ["purchasePrice", "retailPrice", "stockQuantity"]) {
+    const numberBase = { ...base, [field]: 1234 };
+    const numberLatest = { ...latest, [field]: 2000 };
+    const numberDraft = productDraftFromProduct(numberBase);
+
+    assert.equal(
+      rebaseProductDraft(numberBase, numberLatest, { ...numberDraft, [field]: "1.234" })[field],
+      "1.234",
+      `${field} decimal edit is preserved`,
+    );
+    assert.equal(
+      rebaseProductDraft(numberBase, numberLatest, { ...numberDraft, [field]: "1.234e3" })[field],
+      "2000",
+      `${field} equivalent exponential notation follows the latest value`,
+    );
+  }
 });
 
 test("supplier apply is non-interruptible, visible and double-submit safe", () => {
