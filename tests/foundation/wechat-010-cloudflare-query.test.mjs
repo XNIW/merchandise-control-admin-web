@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { Miniflare, convertV4MiniflareOptions, Log, LogLevel } from "miniflare";
-import { patchOpenNextRequestUrlSource, withOpenNextRequestUrlPatch } from "../../scripts/cloudflare-query-compat.mjs";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -53,18 +50,9 @@ const values = [
   ["repeat", "one+two"], ["repeat", "three&four"], ["empty", ""],
 ];
 
-test("installed OpenNext reproduces decoded plus/ampersand query corruption", async () => {
-  const run = adapter(handlerSource, () => async () => {});
-  const req = await run(`https://worker.invalid/catalog?${new URLSearchParams(values)}`);
-  const params = new URL(req.url, "https://worker.invalid").searchParams;
-  assert.equal(params.get("cursor_at"), "2026-07-27T08:42:28.893668 00:00");
-  assert.equal(params.get("search"), "A B");
-  assert.equal(params.get("C"), "100% 中文");
-});
-
-test("query compatibility preserves exact decoded values, repeated keys and request metadata", async () => {
+test("installed OpenNext preserves exact decoded values, repeated keys and request metadata", async () => {
   let metadata;
-  const run = adapter(patchOpenNextRequestUrlSource(handlerSource), (value) => {
+  const run = adapter(handlerSource, (value) => {
     metadata = value;
     return async () => {};
   });
@@ -77,63 +65,23 @@ test("query compatibility preserves exact decoded values, repeated keys and requ
   assert.equal(metadata.invokePath, "/catalog");
   assert.equal(metadata.middlewareInvoke, false);
   assert.equal(req.headers.authorization, "unchanged-header");
-  const query = { search: "rewritten+A&B", repeat: ["1+2", "3&4"] };
-  const snapshot = structuredClone(query);
-  const rewritten = await run("https://worker.invalid/catalog?search=old", query);
-  assert.deepEqual(query, snapshot);
-  assert.equal(new URL(rewritten.url, "https://worker.invalid").searchParams.get("search"), query.search);
   assert.equal((await run("https://worker.invalid/catalog")).url, "/catalog");
 });
 
-function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "opennext-query-"));
-  const aws = join(root, "node_modules", "@opennextjs", "aws");
-  const cloudflare = join(root, "node_modules", "@opennextjs", "cloudflare");
-  mkdirSync(join(aws, "dist", "core"), { recursive: true });
-  mkdirSync(cloudflare, { recursive: true });
-  writeFileSync(join(aws, "package.json"), '{"version":"4.1.0"}');
-  writeFileSync(join(cloudflare, "package.json"), '{"version":"1.20.2"}');
-  const path = join(aws, "dist", "core", "requestHandler.js");
-  writeFileSync(path, handlerSource);
-  return { root, aws, cloudflare, path, backup: `${path}.merchandise-control-query-backup` };
-}
-
-test("build compatibility restores original bytes on success and child failure", () => {
-  const f = fixture();
-  try {
-    assert.equal(withOpenNextRequestUrlPatch(f.root, () => {
-      assert.equal(readFileSync(f.path, "utf8"), patchOpenNextRequestUrlSource(handlerSource));
-      assert.equal(readFileSync(f.backup, "utf8"), handlerSource);
-      return 19;
-    }), 19);
-    assert.equal(readFileSync(f.path, "utf8"), handlerSource);
-    assert.equal(existsSync(f.backup), false);
-    assert.throws(() => withOpenNextRequestUrlPatch(f.root, () => { throw new Error("child failed"); }), /child failed/);
-    assert.equal(readFileSync(f.path, "utf8"), handlerSource);
-    assert.equal(existsSync(f.backup), false);
-  } finally { rmSync(f.root, { recursive: true, force: true }); }
-});
-
-test("build rejects version/source drift, previous patch and interrupted/concurrent build", () => {
-  const f = fixture();
-  const never = () => assert.fail("build must not start");
-  try {
-    writeFileSync(join(f.aws, "package.json"), '{"version":"4.1.6"}');
-    assert.throws(() => withOpenNextRequestUrlPatch(f.root, never), /version drift/);
-    writeFileSync(join(f.aws, "package.json"), '{"version":"4.1.0"}');
-    writeFileSync(f.path, handlerSource + "\n");
-    assert.throws(() => withOpenNextRequestUrlPatch(f.root, never), /source drift/);
-    assert.equal(readFileSync(f.path, "utf8"), handlerSource + "\n");
-    assert.throws(() => patchOpenNextRequestUrlSource(patchOpenNextRequestUrlSource(handlerSource)), /source drift/);
-    writeFileSync(f.path, handlerSource);
-    withOpenNextRequestUrlPatch(f.root, () => {
-      assert.throws(() => withOpenNextRequestUrlPatch(f.root, never), /backup already exists/);
-    });
-    writeFileSync(f.backup, "prior interrupted build");
-    assert.throws(() => withOpenNextRequestUrlPatch(f.root, never), /backup already exists/);
-    assert.equal(readFileSync(f.backup, "utf8"), "prior interrupted build");
-    assert.equal(readFileSync(f.path, "utf8"), handlerSource);
-  } finally { rmSync(f.root, { recursive: true, force: true }); }
+test("rewrites preserve the browser URL and supply decoded destination metadata", async () => {
+  let metadata;
+  const run = adapter(handlerSource, (value) => {
+    metadata = value;
+    return async () => {};
+  });
+  const query = { search: "rewritten+A&B", repeat: ["1+2", "3&4"] };
+  const snapshot = structuredClone(query);
+  const original = "https://worker.invalid/catalog?search=old&repeat=one%2Btwo";
+  const rewritten = await run(original, query);
+  assert.deepEqual(query, snapshot);
+  assert.equal(rewritten.url, new URL(original).pathname + new URL(original).search);
+  assert.deepEqual(metadata.invokeQuery, snapshot);
+  assert.deepEqual(metadata.initQuery, { search: "old", repeat: "one+two" });
 });
 
 function compiled(path, name) {
@@ -167,7 +115,7 @@ test("Workers runs the actual unauthenticated catalog route: offset/Z 401, inval
     ${compiled("src/app/api/mini-program/v1/catalog/route.ts", "route")}
     ${queryDeclarations}
     ${frameworkStubs}
-    ${declaration(patchOpenNextRequestUrlSource(handlerSource), "processRequest")}
+    ${declaration(handlerSource, "processRequest")}
     const requestHandler = () => async (req, res) => {
       res.response = await route.GET(new Request(new URL(req.url, "https://worker.invalid")));
     };
