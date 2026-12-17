@@ -181,6 +181,11 @@ export function assertTargetEnv(target, env = process.env, options = {}) {
   assertStagingTargetEnv(env, options);
 }
 
+export function localSupabaseStatusArgs(workdir) {
+  const args = ["status", "--output", "env"];
+  return workdir ? [...args, "--workdir", workdir] : args;
+}
+
 export function parseSupabaseStatusEnv(output) {
   const values = {};
 

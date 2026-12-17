@@ -142,3 +142,43 @@ test("TASK-035 exposes a guarded Shop Admin authenticated smoke harness", () => 
   assert.doesNotMatch(harness, /credential_status:\s*"pending_credential"/);
   assert.doesNotMatch(harness, /device_type:\s*"pos_terminal"/);
 });
+
+test("TASK-035 binds cleanup to the same API and nondefault CLI workdir", async () => {
+  const { task035DatabaseTarget } = await import("../e2e/task-035-local-database.mjs");
+  const { localSupabaseStatusArgs } = await import("../../scripts/testing/target-guardrails.mjs");
+  const runtime = {
+    supabaseUrl: "http://127.0.0.1:58571",
+    publishableKey: "synthetic-publishable",
+    serviceRoleKey: "synthetic-service-role",
+  };
+  const status = {
+    API_URL: runtime.supabaseUrl,
+    DB_URL: "postgresql://postgres@127.0.0.1:58572/postgres",
+    PUBLISHABLE_KEY: runtime.publishableKey,
+    SERVICE_ROLE_KEY: runtime.serviceRoleKey,
+  };
+  assert.deepEqual(localSupabaseStatusArgs("/private/tmp/synthetic-stack"), [
+    "status", "--output", "env", "--workdir", "/private/tmp/synthetic-stack",
+  ]);
+  assert.equal(task035DatabaseTarget(runtime, status, "local").port, "58572");
+  assert.throws(() => task035DatabaseTarget(runtime, {
+    ...status, API_URL: "http://127.0.0.1:54321",
+  }, "local"), /LOCAL_STACK_API_MISMATCH/);
+  assert.throws(() => task035DatabaseTarget(runtime, {
+    ...status, DB_URL: `${status.DB_URL}?host=example.invalid`,
+  }, "local"), /LOCAL_STACK_DB_INVALID/);
+  assert.throws(() => task035DatabaseTarget(runtime, status, "staging"), /LOCAL_STACK_REQUIRED/);
+});
+
+test("TASK-035 retains the preparation error when rollback fails", async () => {
+  const { preserveTask035SetupFailure } = await import("../e2e/task-035-local-database.mjs");
+  const setupError = new Error("BLOCKED_TASK035_INSERT: profiles code=42501");
+  await assert.rejects(preserveTask035SetupFailure(setupError, async () => {
+    throw new Error("BLOCKED_TASK035_COUNT: public.shops code=42P01");
+  }), (error) => {
+    assert.equal(error.cause, setupError);
+    assert.match(error.message, /^BLOCKED_TASK035_INSERT: profiles code=42501/);
+    assert.match(error.message, /COUNT: public.shops code=42P01/);
+    return true;
+  });
+});
