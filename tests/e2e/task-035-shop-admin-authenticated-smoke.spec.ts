@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { createHash, randomBytes, scrypt } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { createClient } from "@supabase/supabase-js";
+import { createHash, randomBytes, randomUUID, scrypt } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { Database } from "../../src/lib/supabase/database.types";
 import { submitSameOriginLogout } from "./logout-helper";
+import { preserveTask035SetupFailure, resolveTask035Database, task035FailureCode, task035Sql } from "./task-035-local-database.mjs";
 
 test.use({
   screenshot: "off",
@@ -12,7 +12,8 @@ test.use({
   video: "off",
 });
 
-type AdminClient = SupabaseClient<Database>;
+type Task035Database = ReturnType<typeof resolveTask035Database>;
+type FixtureTable = keyof Database["public"]["Tables"];
 
 type CleanupSummary = {
   cleanupErrors: readonly string[];
@@ -26,6 +27,7 @@ type Task035Fixture = {
   cashierCredential: string;
   categoryId: string;
   cleanup: () => Promise<CleanupSummary>;
+  database: Task035Database;
   email: string;
   blockedDeviceDisplayName: string;
   blockedDeviceIdentifier: string;
@@ -41,7 +43,6 @@ type Task035Fixture = {
   staffManagerCode: string;
   staffManagerCredential: string;
   staffManagerId: string;
-  staffWebAttemptKeyHash: string;
   supplierId: string;
   userId: string;
 };
@@ -76,7 +77,6 @@ const STAFF_SCRYPT_PARAMS = {
   r: 8,
 };
 const STAFF_SCRYPT_MAXMEM = 64 * 1024 * 1024;
-const TASK073_EVIDENCE_DIR = "docs/TASKS/EVIDENCE/TASK-073";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -132,7 +132,7 @@ const authenticatedSmokeRoutes: Array<{
     path: "/shop/settings",
     assertText: () => "Server verified",
   },
-  { heading: "POS Live", path: "/shop/pos", assertText: () => "TASK035_SMOKE" },
+  { heading: "POS Revenue", path: "/shop/pos", assertText: () => "No synchronized POS sales." },
   {
     heading: "Sync Center",
     path: "/shop/sync",
@@ -286,80 +286,27 @@ async function mustSingle<T>(
 }
 
 function formatSupabaseError(error: unknown) {
-  if (!error) {
-    return "unknown error";
-  }
-
-  if (typeof error === "object") {
-    const record = error as Record<string, unknown>;
-    const parts = ["message", "code", "details", "hint"]
-      .map((key) =>
-        typeof record[key] === "string" && record[key]
-          ? `${key}=${record[key]}`
-          : "",
-      )
-      .filter(Boolean);
-
-    if (parts.length > 0) {
-      return parts.join("; ");
-    }
-  }
-
-  return String(error);
+  return `code=${task035FailureCode(error)}`;
 }
 
-function localDatabaseUrl() {
-  const output = execFileSync("supabase", ["status", "--output", "env"], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      DO_NOT_TRACK: "1",
-      SUPABASE_TELEMETRY_DISABLED: "1",
-    },
-  });
-  const dbUrl = output.match(/^DB_URL="?([^"\n]+)"?$/m)?.[1];
-
-  if (!dbUrl) {
-    throw new Error("TASK035_LOCAL_DB_URL_MISSING");
+function fixtureLiteral(value: string) {
+  const delimiter = "$task035$";
+  if (value.includes(delimiter)) {
+    throw new Error("BLOCKED_TASK035_SQL_VALUE_INVALID");
   }
-
-  return dbUrl;
+  return `${delimiter}${value}${delimiter}`;
 }
 
-function deleteTask035AuditRows(shopIds: readonly string[]) {
-  if (shopIds.length === 0) {
-    return;
-  }
-
-  for (const shopId of shopIds) {
-    if (!UUID_PATTERN.test(shopId)) {
-      throw new Error("TASK035_AUDIT_CLEANUP_SHOP_ID_INVALID");
-    }
-  }
-
-  execFileSync(
-    "psql",
-    [
-      localDatabaseUrl(),
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-c",
-      [
-        "alter table public.audit_logs disable trigger user",
-        `delete from public.audit_logs where shop_id in (${shopIds
-          .map((shopId) => `'${shopId}'`)
-          .join(",")})`,
-        "alter table public.audit_logs enable trigger user",
-      ].join(";"),
-    ],
-    {
-      env: {
-        ...process.env,
-        PGCONNECT_TIMEOUT: "5",
-      },
-      stdio: "ignore",
-    },
-  );
+function insertFixtureRows(
+  database: Task035Database,
+  table: FixtureTable,
+  rows: readonly Record<string, unknown>[],
+) {
+  const columns = Object.keys(rows[0]).join(", ");
+  task035Sql(database, "INSERT", table, `
+    insert into public.${table} (${columns})
+    select ${columns} from jsonb_populate_recordset(null::public.${table}, ${fixtureLiteral(JSON.stringify(rows))}::jsonb);
+  `);
 }
 
 function task035Code(nonce: string, suffix: string) {
@@ -422,7 +369,9 @@ function hashStaffWebSecret(secret: string) {
 
 async function createTask035Fixture(
   runtime: Extract<Runtime, { status: "ready" }>,
+  afterShopSetup?: () => void,
 ) {
+  const database = resolveTask035Database(runtime);
   const supabase = createClient<Database>(
     runtime.supabaseUrl,
     runtime.serviceRoleKey,
@@ -451,9 +400,8 @@ async function createTask035Fixture(
   const cashierCredential = `task035_cashier_${randomBytes(18).toString("base64url")}`;
   const staffManagerCode = task035Code(nonce, "MANAGER");
   const staffManagerCredential = `task035_manager_${randomBytes(18).toString("base64url")}`;
-  const staffWebAttemptKeyHash = hashStaffWebAttemptKey(
-    shopCode,
-    staffManagerCode,
+  const attemptKeys = [staffManagerCode, staffCode].map((code) =>
+    fixtureLiteral(hashStaffWebAttemptKey(shopCode, code)),
   );
   const now = new Date().toISOString();
 
@@ -469,385 +417,153 @@ async function createTask035Fixture(
   }
 
   const userId = maybeUserId;
-  let authorizedShopId = "";
-  let blockedShopId = "";
+  if (!UUID_PATTERN.test(userId)) {
+    throw new Error("BLOCKED_TASK035_AUTH_USER_ID_INVALID");
+  }
+  const shopId = randomUUID();
+  const blockedShopId = randomUUID();
+  const categoryId = randomUUID();
+  const supplierId = randomUUID();
+  const staffId = randomUUID();
+  const staffManagerId = randomUUID();
+  const user = fixtureLiteral(userId);
+  const shop = fixtureLiteral(shopId);
+  const blockedShop = fixtureLiteral(blockedShopId);
+  const scope = {
+    shops: `shop_id in (${shop}, ${blockedShop})`,
+    user,
+    staff: `actor_staff_id in (${fixtureLiteral(staffId)}, ${fixtureLiteral(staffManagerId)})`,
+    attempt: `attempt_key_hash in (${attemptKeys.join(", ")})`,
+  };
+  let sqlScopeVerified = false;
 
   async function cleanup(): Promise<CleanupSummary> {
-    const shopIds = [authorizedShopId, blockedShopId].filter(Boolean);
     const cleanupErrors: string[] = [];
-
-    async function recordCleanup(
-      label: string,
-      result: PromiseLike<{ error: unknown }>,
-    ) {
-      const { error } = await result;
-
-      if (error) {
-        cleanupErrors.push(`${label}: ${formatSupabaseError(error)}`);
-      }
-    }
-
-    if (shopIds.length > 0) {
+    if (sqlScopeVerified) {
+      const ownedShops = `select shop_id from public.shops where created_by_profile_id = ${user} and
+        ((shop_id = ${shop} and shop_code = ${fixtureLiteral(shopCode)}) or
+         (shop_id = ${blockedShop} and shop_code = ${fixtureLiteral(blockedShopCode)}))`;
       try {
-        deleteTask035AuditRows(shopIds);
+        task035Sql(database, "DELETE", "fixture_rows", `
+          -- The same transaction-local audit exemption used by platform_force_purge_test_shop.
+          -- Restrict it to this Auth user, the exact created shops and staff IDs.
+          set local app.platform_allow_test_audit_delete = 'on';
+          delete from public.audit_logs where actor_profile_id = ${user} or ${scope.staff}
+            or shop_id in (${ownedShops});
+          set local app.platform_allow_test_audit_delete = 'off';
+          delete from public.staff_web_login_attempts where ${scope.attempt};
+          delete from public.shops where shop_id in (${ownedShops});
+        `);
       } catch (error) {
-        cleanupErrors.push(`AUDIT_DELETE: ${formatSupabaseError(error)}`);
+        cleanupErrors.push(error instanceof Error ? error.message : "BLOCKED_TASK035_DELETE_UNKNOWN");
       }
-      await recordCleanup(
-        "DEVICE_DELETE",
-        supabase.from("shop_devices").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "STAFF_WEB_SESSION_DELETE",
-        supabase.from("staff_web_sessions").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "STAFF_ROLE_PERMISSION_DELETE",
-        supabase.from("staff_role_permissions").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "STAFF_DELETE",
-        supabase.from("staff_accounts").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "INVENTORY_MAPPING_DELETE",
-        supabase.from("shop_inventory_sources").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "MEMBERSHIP_DELETE",
-        supabase.from("shop_members").delete().in("shop_id", shopIds),
-      );
-      await recordCleanup(
-        "SHOP_DELETE",
-        supabase.from("shops").delete().in("shop_id", shopIds),
-      );
     }
 
-    await recordCleanup(
-      "STAFF_WEB_LOGIN_ATTEMPT_DELETE",
-      supabase
-        .from("staff_web_login_attempts")
-        .delete()
-        .eq("attempt_key_hash", staffWebAttemptKeyHash),
-    );
-
-    await recordCleanup(
-      "PRODUCT_DELETE",
-      supabase
-        .from("inventory_products")
-        .delete()
-        .eq("owner_user_id", userId)
-        .like("barcode", "TASK035_%"),
-    );
-    await recordCleanup(
-      "CATEGORY_DELETE",
-      supabase
-        .from("inventory_categories")
-        .delete()
-        .eq("owner_user_id", userId)
-        .like("name", "TASK035_%"),
-    );
-    await recordCleanup(
-      "SUPPLIER_DELETE",
-      supabase
-        .from("inventory_suppliers")
-        .delete()
-        .eq("owner_user_id", userId)
-        .like("name", "TASK035_%"),
-    );
-    await recordCleanup(
-      "PROFILE_DELETE",
-      supabase.from("profiles").delete().eq("profile_id", userId),
-    );
-
-    const userDelete = await supabase.auth.admin.deleteUser(userId);
-    if (userDelete.error) {
-      cleanupErrors.push(
-        `AUTH_USER_DELETE: ${formatSupabaseError(userDelete.error)}`,
-      );
+    const userDelete = cleanupErrors.length === 0 ? await supabase.auth.admin.deleteUser(userId) : null;
+    if (userDelete?.error) {
+      cleanupErrors.push(`AUTH_USER_DELETE: auth.users code=${task035FailureCode(userDelete.error)}`);
     }
-
-    const residualRows = await countTask035ResidualRows(supabase, {
-      blockedShopCode,
-      shopCode,
-      shopIds,
-      staffWebAttemptKeyHash,
-      userId,
-    });
+    const residualRows = sqlScopeVerified ? countTask035ResidualRows(database, scope) : 0;
     if (residualRows > 0) {
       cleanupErrors.push(`RESIDUAL_ROWS: ${residualRows}`);
     }
-
-    return {
-      cleanupErrors,
-      residualRows,
-      userDeleted: !userDelete.error,
-    };
+    return { cleanupErrors, residualRows, userDeleted: userDelete !== null && !userDelete.error };
   }
 
   try {
-    await must(
-      "PROFILE_CREATE",
-      supabase.from("profiles").upsert(
-        {
-          display_name: `TASK035 Shop Admin ${nonce}`,
-          profile_id: userId,
-          profile_status: "active",
-        },
-        { onConflict: "profile_id" },
-      ),
+    const localAuthUser = task035Sql(database, "VERIFY", "auth.users", `
+      select count(*) from auth.users where id = ${user} and email = ${fixtureLiteral(email)};
+    `);
+    if (localAuthUser !== "1") {
+      throw new Error("BLOCKED_TASK035_AUTH_DATABASE_MISMATCH");
+    }
+    sqlScopeVerified = true;
+    const apiProfile = await mustSingle<{ profile_id: string }>(
+      "VERIFY_POSTGREST_PROFILE",
+      supabase.from("profiles").select("profile_id").eq("profile_id", userId).single(),
     );
+    if (apiProfile.profile_id !== userId) {
+      throw new Error("BLOCKED_TASK035_POSTGREST_DATABASE_MISMATCH");
+    }
+    task035Sql(database, "UPDATE", "profiles", `
+      update public.profiles set display_name = ${fixtureLiteral(`TASK035 Shop Admin ${nonce}`)}, profile_status = 'active'
+      where profile_id = ${user};
+    `);
+    insertFixtureRows(database, "shops", [
+      { shop_id: shopId, shop_code: shopCode, shop_name: shopName, shop_status: "active",
+        created_by_profile_id: userId, status_changed_by_profile_id: userId },
+      { shop_id: blockedShopId, shop_code: blockedShopCode, shop_name: `TASK035 Blocked Shop ${nonce}`, shop_status: "active",
+        created_by_profile_id: userId, status_changed_by_profile_id: userId },
+    ]);
+    afterShopSetup?.();
+    insertFixtureRows(database, "shop_members", [{
+      invited_by_profile_id: userId, membership_status: "active", profile_id: userId,
+      role_key: "shop_owner", shop_id: shopId,
+    }]);
+    insertFixtureRows(database, "shop_inventory_sources", [{
+      created_by_profile_id: userId, mapping_state: "mapped", owner_user_id: userId,
+      shop_id: shopId, source_kind: "mobile_owner", verified_at: now, verified_by_profile_id: userId,
+    }]);
+    insertFixtureRows(database, "inventory_suppliers", [{ id: supplierId, name: supplierName, owner_user_id: userId }]);
+    insertFixtureRows(database, "inventory_categories", [{ id: categoryId, name: categoryName, owner_user_id: userId }]);
+    insertFixtureRows(database, "inventory_products", [{
+      barcode: task035Code(nonce, "BARCODE"), category_id: categoryId, item_number: task035Code(nonce, "ITEM"),
+      owner_user_id: userId, product_name: productName, purchase_price: 1.25, retail_price: 2.5,
+      stock_quantity: 3, supplier_id: supplierId,
+    }]);
 
-    const authorizedShop = await mustSingle<{ shop_id: string }>(
-      "AUTHORIZED_SHOP_CREATE",
-      supabase
-        .from("shops")
-        .insert({
-          created_by_profile_id: userId,
-          shop_code: shopCode,
-          shop_name: shopName,
-          shop_status: "active",
-          status_changed_by_profile_id: userId,
-        })
-        .select("shop_id")
-        .single(),
-    );
-    const blockedShop = await mustSingle<{ shop_id: string }>(
-      "BLOCKED_SHOP_CREATE",
-      supabase
-        .from("shops")
-        .insert({
-          created_by_profile_id: userId,
-          shop_code: blockedShopCode,
-          shop_name: `TASK035 Blocked Shop ${nonce}`,
-          shop_status: "active",
-          status_changed_by_profile_id: userId,
-        })
-        .select("shop_id")
-        .single(),
-    );
-
-    authorizedShopId = authorizedShop.shop_id;
-    blockedShopId = blockedShop.shop_id;
-
-    await must(
-      "MEMBERSHIP_CREATE",
-      supabase.from("shop_members").insert({
-        invited_by_profile_id: userId,
-        membership_status: "active",
-        profile_id: userId,
-        role_key: "shop_owner",
-        shop_id: authorizedShopId,
-      }),
-    );
-    await must(
-      "INVENTORY_MAPPING_CREATE",
-      supabase.from("shop_inventory_sources").insert({
-        created_by_profile_id: userId,
-        mapping_state: "mapped",
-        owner_user_id: userId,
-        shop_id: authorizedShopId,
-        source_kind: "mobile_owner",
-        verified_at: now,
-        verified_by_profile_id: userId,
-      }),
-    );
-
-    const supplier = await mustSingle<{ id: string }>(
-      "SUPPLIER_CREATE",
-      supabase
-        .from("inventory_suppliers")
-        .insert({
-          name: supplierName,
-          owner_user_id: userId,
-        })
-        .select("id")
-        .single(),
-    );
-    const category = await mustSingle<{ id: string }>(
-      "CATEGORY_CREATE",
-      supabase
-        .from("inventory_categories")
-        .insert({
-          name: categoryName,
-          owner_user_id: userId,
-        })
-        .select("id")
-        .single(),
-    );
-
-    await must(
-      "PRODUCT_CREATE",
-      supabase.from("inventory_products").insert({
-        barcode: task035Code(nonce, "BARCODE"),
-        category_id: category.id,
-        item_number: task035Code(nonce, "ITEM"),
-        owner_user_id: userId,
-        product_name: productName,
-        purchase_price: 1.25,
-        retail_price: 2.5,
-        stock_quantity: 3,
-        supplier_id: supplier.id,
-      }),
-    );
-    const cashierCredentialHash = await hashStaffCredential(cashierCredential);
-    const managerCredentialHash = await hashStaffCredential(
-      staffManagerCredential,
-    );
-
-    const cashierStaff = await mustSingle<{ staff_id: string }>(
-      "STAFF_CREATE",
-      supabase
-        .from("staff_accounts")
-        .insert({
-          created_by_profile_id: userId,
-          credential_hash: cashierCredentialHash,
-          credential_kind: "password",
-          credential_status: "active",
-          credential_updated_at: now,
-          credential_version: 1,
-          display_name: `TASK035 Staff ${nonce}`,
-          failed_attempts: 0,
-          must_change_credential: false,
-          role_key: "cashier",
-          shop_id: authorizedShopId,
-          staff_code: staffCode,
-          status: "active",
-          updated_by_profile_id: userId,
-        })
-        .select("staff_id")
-        .single(),
-    );
-    await must(
-      "STAFF_MANAGER_PERMISSION_CREATE",
-      supabase.from("staff_role_permissions").upsert(
-        {
-          enabled: true,
-          permission_key: "shop_admin.full_access",
-          role_key: "manager",
-          shop_id: authorizedShopId,
-          updated_by_profile_id: userId,
-        },
-        { onConflict: "shop_id,role_key,permission_key" },
-      ),
-    );
-    const managerStaff = await mustSingle<{ staff_id: string }>(
-      "STAFF_MANAGER_CREATE",
-      supabase
-        .from("staff_accounts")
-        .insert({
-          created_by_profile_id: userId,
-          credential_hash: managerCredentialHash,
-          credential_kind: "password",
-          credential_status: "active",
-          credential_updated_at: now,
-          credential_version: 1,
-          display_name: `TASK035 Manager ${nonce}`,
-          failed_attempts: 0,
-          must_change_credential: false,
-          role_key: "manager",
-          shop_id: authorizedShopId,
-          staff_code: staffManagerCode,
-          status: "active",
-          updated_by_profile_id: userId,
-        })
-        .select("staff_id")
-        .single(),
-    );
-    await must(
-      "DEVICE_CREATE",
-      supabase.from("shop_devices").insert({
-        app_version: "TASK035_SMOKE",
-        created_by_profile_id: userId,
-        device_identifier: deviceIdentifier,
-        device_type: "pos",
-        display_name: deviceDisplayName,
-        last_seen_at: now,
-        last_seen_principal_kind: "personal_account",
-        last_seen_profile_id: userId,
-        metadata_redacted: {},
-        shop_id: authorizedShopId,
-        status: "active",
-        updated_by_profile_id: userId,
-      }),
-    );
-    await must(
-      "BLOCKED_DEVICE_CREATE",
-      supabase.from("shop_devices").insert({
-        app_version: "TASK035_BLOCKED_SMOKE",
-        created_by_profile_id: userId,
-        device_identifier: blockedDeviceIdentifier,
-        device_type: "pos",
-        display_name: blockedDeviceDisplayName,
-        last_seen_at: now,
-        last_seen_principal_kind: "personal_account",
-        last_seen_profile_id: userId,
-        metadata_redacted: {},
-        shop_id: blockedShopId,
-        status: "active",
-        updated_by_profile_id: userId,
-      }),
-    );
-    await must(
-      "TASK073_AUDIT_CREATE",
-      supabase.from("audit_logs").insert({
-        actor_profile_id: userId,
-        event_key: "shop.account_identity.task073.visual_check",
-        metadata_redacted: { evidence: "TASK-073" },
-        result: "success",
-        scope: "shop",
-        severity: "info",
-        shop_id: authorizedShopId,
-        target_id: userId,
-        target_type: "profile",
-      }),
-    );
+    const staffBase = {
+      created_by_profile_id: userId,
+      credential_kind: "password",
+      credential_status: "active",
+      credential_updated_at: now,
+      credential_version: 1,
+      failed_attempts: 0,
+      must_change_credential: false,
+      shop_id: shopId,
+      status: "active",
+      updated_by_profile_id: userId,
+    };
+    insertFixtureRows(database, "staff_accounts", [
+      { ...staffBase, staff_id: staffId, credential_hash: await hashStaffCredential(cashierCredential),
+        display_name: `TASK035 Staff ${nonce}`, role_key: "cashier", staff_code: staffCode },
+      { ...staffBase, staff_id: staffManagerId, credential_hash: await hashStaffCredential(staffManagerCredential),
+        display_name: `TASK035 Manager ${nonce}`, role_key: "manager", staff_code: staffManagerCode },
+    ]);
+    // TASK-140 reserves shop_admin.full_access for the canonical POS Admin role.
+    const managerPermissions = ["catalog.read", "staff.read", "pos.dashboard.read"];
+    insertFixtureRows(database, "staff_role_permissions", managerPermissions.map((permission_key) => ({
+      enabled: true, permission_key, role_key: "manager",
+      shop_id: shopId, updated_by_profile_id: userId,
+    })));
+    const deviceBase = {
+      created_by_profile_id: userId, device_type: "pos", last_seen_at: now,
+      last_seen_principal_kind: "personal_account", last_seen_profile_id: userId,
+      metadata_redacted: {}, status: "active", updated_by_profile_id: userId,
+    };
+    insertFixtureRows(database, "shop_devices", [
+      { ...deviceBase, app_version: "TASK035_SMOKE", device_identifier: deviceIdentifier,
+        display_name: deviceDisplayName, shop_id: shopId },
+      { ...deviceBase, app_version: "TASK035_BLOCKED_SMOKE", device_identifier: blockedDeviceIdentifier,
+        display_name: blockedDeviceDisplayName, shop_id: blockedShopId },
+    ]);
+    insertFixtureRows(database, "audit_logs", [{
+      actor_profile_id: userId, event_key: "shop.account_identity.task073.visual_check",
+      metadata_redacted: { evidence: "TASK-073" }, result: "success", scope: "shop",
+      severity: "info", shop_id: shopId, target_id: userId, target_type: "profile",
+    }]);
     return {
-      blockedShopCode,
-      blockedDeviceDisplayName,
-      blockedDeviceIdentifier,
-      blockedShopId,
-      categoryId: category.id,
-      cleanup,
-      deviceDisplayName,
-      deviceIdentifier,
-      email,
-      password,
-      productName,
-      shopCode,
-      shopId: authorizedShopId,
-      shopName,
-      cashierCredential,
-      staffCode,
-      staffId: cashierStaff.staff_id,
-      staffManagerCode,
-      staffManagerCredential,
-      staffManagerId: managerStaff.staff_id,
-      staffWebAttemptKeyHash,
-      supplierId: supplier.id,
-      userId,
+      blockedShopCode, blockedDeviceDisplayName, blockedDeviceIdentifier, blockedShopId,
+      categoryId, cleanup, database, deviceDisplayName, deviceIdentifier, email, password,
+      productName, shopCode, shopId, shopName, cashierCredential, staffCode, staffId,
+      staffManagerCode, staffManagerCredential, staffManagerId, supplierId, userId,
     };
   } catch (error) {
-    await cleanup();
-    throw error;
+    return await preserveTask035SetupFailure(error, cleanup);
   }
 }
 
-async function createTask068KProducts(
-  runtime: Extract<Runtime, { status: "ready" }>,
-  fixture: Task035Fixture,
-) {
-  const supabase = createClient<Database>(
-    runtime.supabaseUrl,
-    runtime.serviceRoleKey,
-    {
-      auth: {
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-        persistSession: false,
-      },
-    },
-  );
+function createTask068KProducts(fixture: Task035Fixture) {
   const rows = Array.from({ length: 105 }, (_, index) => {
     const padded = String(index + 1).padStart(3, "0");
 
@@ -864,27 +580,10 @@ async function createTask068KProducts(
     };
   });
 
-  await must(
-    "TASK068K_PRODUCTS_CREATE",
-    supabase.from("inventory_products").insert(rows),
-  );
+  insertFixtureRows(fixture.database, "inventory_products", rows);
 }
 
-async function createTask080CatalogEntities(
-  runtime: Extract<Runtime, { status: "ready" }>,
-  fixture: Task035Fixture,
-) {
-  const supabase = createClient<Database>(
-    runtime.supabaseUrl,
-    runtime.serviceRoleKey,
-    {
-      auth: {
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-        persistSession: false,
-      },
-    },
-  );
+function createTask080CatalogEntities(fixture: Task035Fixture) {
   const categories = Array.from({ length: 16 }, (_, index) => {
     const padded = String(index + 1).padStart(3, "0");
 
@@ -902,105 +601,39 @@ async function createTask080CatalogEntities(
     };
   });
 
-  await must(
-    "TASK080_CATEGORIES_CREATE",
-    supabase.from("inventory_categories").insert(categories),
-  );
-  await must(
-    "TASK080_SUPPLIERS_CREATE",
-    supabase.from("inventory_suppliers").insert(suppliers),
-  );
+  insertFixtureRows(fixture.database, "inventory_categories", categories);
+  insertFixtureRows(fixture.database, "inventory_suppliers", suppliers);
 }
 
-async function countTask035ResidualRows(
-  supabase: AdminClient,
-  input: {
-    blockedShopCode: string;
-    shopCode: string;
-    shopIds: readonly string[];
-    staffWebAttemptKeyHash: string;
-    userId: string;
-  },
+function countTask035ResidualRows(
+  database: Task035Database,
+  scope: { shops: string; user: string; staff: string; attempt: string },
 ) {
-  const childTableCounts =
-    input.shopIds.length > 0
-      ? [
-          supabase
-            .from("audit_logs")
-            .select("audit_log_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("shop_devices")
-            .select("shop_device_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("staff_accounts")
-            .select("staff_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("staff_role_permissions")
-            .select("staff_role_permission_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("staff_web_sessions")
-            .select("staff_web_session_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("shop_inventory_sources")
-            .select("shop_inventory_source_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-          supabase
-            .from("shop_members")
-            .select("shop_member_id", { count: "exact", head: true })
-            .in("shop_id", input.shopIds),
-        ]
-      : [];
-  const [shops, products, categories, suppliers, profile, ...children] =
-    await Promise.all([
-      supabase
-        .from("shops")
-        .select("shop_id", { count: "exact", head: true })
-        .in("shop_code", [input.shopCode, input.blockedShopCode]),
-      supabase
-        .from("inventory_products")
-        .select("id", { count: "exact", head: true })
-        .eq("owner_user_id", input.userId)
-        .like("barcode", "TASK035_%"),
-      supabase
-        .from("inventory_categories")
-        .select("id", { count: "exact", head: true })
-        .eq("owner_user_id", input.userId)
-        .like("name", "TASK035_%"),
-      supabase
-        .from("inventory_suppliers")
-        .select("id", { count: "exact", head: true })
-        .eq("owner_user_id", input.userId)
-        .like("name", "TASK035_%"),
-      supabase
-        .from("profiles")
-        .select("profile_id", { count: "exact", head: true })
-        .eq("profile_id", input.userId),
-      supabase
-        .from("staff_web_login_attempts")
-        .select("attempt_key_hash", { count: "exact", head: true })
-        .eq("attempt_key_hash", input.staffWebAttemptKeyHash),
-      ...childTableCounts,
-    ]);
-  const countResults = [
-    shops,
-    products,
-    categories,
-    suppliers,
-    profile,
-    ...children,
+  const owned = `owner_user_id = ${scope.user}`;
+  const counts = [
+    ["auth.users", `id = ${scope.user}`],
+    ["public.profiles", `profile_id = ${scope.user}`],
+    ["public.shops", scope.shops],
+    ["public.shop_members", scope.shops],
+    ["public.shop_inventory_sources", scope.shops],
+    ["public.shop_devices", scope.shops],
+    ["public.staff_accounts", scope.shops],
+    ["public.staff_role_permissions", scope.shops],
+    ["public.staff_web_sessions", scope.shops],
+    ["public.staff_web_login_attempts", scope.attempt],
+    ["public.audit_logs", `${scope.shops} or ${scope.staff} or actor_profile_id = ${scope.user}`],
+    ["public.inventory_products", owned],
+    ["public.inventory_product_prices", owned],
+    ["public.inventory_categories", owned],
+    ["public.inventory_suppliers", owned],
   ];
-  const failedCount = countResults.find((result) => result.error);
-
-  if (failedCount) {
-    throw new Error("BLOCKED_TASK035_CLEANUP_FAILED");
-  }
-
-  return countResults.reduce((total, result) => total + (result.count ?? 0), 0);
+  return counts.reduce((total, [table, predicate]) => {
+    const result = task035Sql(database, "COUNT", table, `select count(*) from ${table} where ${predicate};`);
+    if (!/^\d+$/.test(result)) {
+      throw new Error(`BLOCKED_TASK035_CLEANUP_FAILED: COUNT ${table} code=INVALID_COUNT`);
+    }
+    return total + Number(result);
+  }, 0);
 }
 
 async function signInWithTask035Credentials(
@@ -1018,6 +651,20 @@ async function signInWithTask035Credentials(
     page.waitForURL((url) => url.pathname === "/shop", { timeout: 15_000 }),
     page.getByRole("button", { name: "Sign in" }).click(),
   ]);
+}
+
+async function submitTask035ShopCode(
+  page: import("@playwright/test").Page,
+  shopCode: string,
+  staffCode: string,
+  credential: string,
+) {
+  await page.goto("/auth/login?next=/shop&mode=shop-code");
+  const form = page.getByRole("form", { name: "Shop code sign in" });
+  await form.getByLabel("Shop code").fill(shopCode);
+  await form.getByLabel("Staff code").fill(staffCode);
+  await form.getByLabel("PIN / password").fill(credential);
+  await form.getByRole("button", { name: "Sign in" }).click();
 }
 
 async function createTask035StaffWebSession(
@@ -1094,9 +741,7 @@ async function assertNoSensitiveText(
 test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
   const runtime = resolveRuntime();
 
-  test("confirms Shop Admin access guard without a session", async ({
-    page,
-  }) => {
+  test("confirms Shop Admin access guard without a session", async ({ page }, testInfo) => {
     for (const route of guardedShopRoutes) {
       await page.goto(route);
       await expect(
@@ -1112,18 +757,20 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     await page.goto("/shop/devices");
     await page.screenshot({
       fullPage: true,
-      path: "docs/TASKS/EVIDENCE/TASK-035/browser-shop-devices-auth-required.png",
+      path: testInfo.outputPath("browser-shop-devices-auth-required.png"),
     });
   });
 
-  test("uses TASK035_* local synthetic data for authenticated Shop Admin smoke and cleanup", async ({
-    page,
-  }) => {
+  test("uses TASK035_* local synthetic data for authenticated Shop Admin smoke and cleanup", async ({ page }, testInfo) => {
     if (runtime.status !== "ready") {
       test.skip(true, runtime.reason);
       return;
     }
 
+    await test.step("preserves setup failure and removes a partially seeded fixture", async () => {
+      const setupError = new Error("TASK035_SYNTHETIC_SETUP_FAILURE");
+      await expect(createTask035Fixture(runtime, () => { throw setupError; })).rejects.toBe(setupError);
+    });
     const fixture = await createTask035Fixture(runtime);
 
     try {
@@ -1205,7 +852,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
           await expect(memberRow).toContainText("Profile:");
           await page.screenshot({
             fullPage: true,
-            path: `${TASK073_EVIDENCE_DIR}/browser-shop-members-account-identity.png`,
+            path: testInfo.outputPath("browser-shop-members-account-identity.png"),
           });
         }
 
@@ -1218,7 +865,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
           await expect(auditRow).toContainText("Email");
           await page.screenshot({
             fullPage: true,
-            path: `${TASK073_EVIDENCE_DIR}/browser-shop-audit-account-identity.png`,
+            path: testInfo.outputPath("browser-shop-audit-account-identity.png"),
           });
         }
 
@@ -1330,7 +977,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
 
       await page.screenshot({
         fullPage: true,
-        path: "docs/TASKS/EVIDENCE/TASK-035/browser-shop-overview-authenticated.png",
+        path: testInfo.outputPath("browser-shop-overview-authenticated.png"),
       });
 
       await submitSameOriginLogout(page, "shop-account");
@@ -1438,7 +1085,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     const fixture = await createTask035Fixture(runtime);
 
     try {
-      await createTask068KProducts(runtime, fixture);
+      createTask068KProducts(fixture);
       await signInWithTask035Credentials(page, fixture);
       await page.goto(`/shop/products?shop_id=${fixture.shopId}`);
 
@@ -1447,6 +1094,18 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
       ).toBeVisible();
       await expect(page.locator("[data-product-catalog-list]")).toBeVisible();
       await expect(page.locator("[data-product-catalog-row]")).toHaveCount(10);
+
+      const topPagination = page.getByRole("navigation", {
+        name: "Products pagination top",
+      });
+      const bottomPagination = page.getByRole("navigation", {
+        name: "Products pagination bottom",
+      });
+
+      await expect(topPagination).toContainText(/1-10 of 106/);
+      await expect(topPagination).toContainText("Page 1 of 11");
+      await expect(bottomPagination).toContainText(/1-10 of 106/);
+      await expect(bottomPagination).toContainText("Page 1 of 11");
 
       const firstCatalogRow = page
         .locator("[data-product-catalog-row]")
@@ -1496,18 +1155,6 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
           .getByRole("button", { name: "Database transfer" })
           .locator('svg[aria-hidden="true"]'),
       ).toHaveCount(1);
-
-      const topPagination = page.getByRole("navigation", {
-        name: "Products pagination top",
-      });
-      const bottomPagination = page.getByRole("navigation", {
-        name: "Products pagination bottom",
-      });
-
-      await expect(topPagination).toContainText(/1-10 of 106/);
-      await expect(topPagination).toContainText("Page 1 of 11");
-      await expect(bottomPagination).toContainText(/1-10 of 106/);
-      await expect(bottomPagination).toContainText("Page 1 of 11");
 
       await topPagination.getByRole("link", { name: /Next: page 2/ }).click();
       await expect(page).toHaveURL(/[\?&]page=2(?:&|$)/);
@@ -1577,7 +1224,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     const fixture = await createTask035Fixture(runtime);
 
     try {
-      await createTask068KProducts(runtime, fixture);
+      createTask068KProducts(fixture);
       await signInWithTask035Credentials(page, fixture);
       await page.goto(`/shop/products?shop_id=${fixture.shopId}`);
 
@@ -1598,7 +1245,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
 
       const dialog = page
         .getByRole("dialog")
-        .filter({ has: page.getByRole("tab", { name: "Overview" }) })
+        .filter({ has: page.getByRole("navigation", { name: "Product detail tabs" }).getByRole("button", { name: "Overview", pressed: true }) })
         .first();
       await expect(dialog).toBeVisible();
       expect(new URL(page.url()).searchParams.get("product_action")).not.toBe(
@@ -1662,9 +1309,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     }
   });
 
-  test("TASK-079 catalog pagination and supplier import options smoke", async ({
-    page,
-  }) => {
+  test("TASK-079 catalog pagination and supplier import options smoke", async ({ page }, testInfo) => {
     if (runtime.status !== "ready") {
       test.skip(true, runtime.reason);
       return;
@@ -1673,7 +1318,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     const fixture = await createTask035Fixture(runtime);
 
     try {
-      await createTask080CatalogEntities(runtime, fixture);
+      createTask080CatalogEntities(fixture);
       await signInWithTask035Credentials(page, fixture);
 
       await page.goto(`/shop/categories?shop_id=${fixture.shopId}`);
@@ -1717,7 +1362,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
       await expect(page).toHaveURL(/[\?&]q=TASK035\+Category\+Page\+014(?:&|$)/);
       await page.screenshot({
         fullPage: true,
-        path: "docs/TASKS/EVIDENCE/TASK-079/browser/browser-categories-pagination-search.png",
+        path: testInfo.outputPath("browser-categories-pagination-search.png"),
       });
 
       await page.goto(`/shop/suppliers?shop_id=${fixture.shopId}`);
@@ -1751,7 +1396,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
       await expect(page).toHaveURL(/[\?&]q=TASK035\+Supplier\+Page\+014(?:&|$)/);
       await page.screenshot({
         fullPage: true,
-        path: "docs/TASKS/EVIDENCE/TASK-079/browser/browser-suppliers-pagination-search.png",
+        path: testInfo.outputPath("browser-suppliers-pagination-search.png"),
       });
 
       await page.goto(`/shop/products?shop_id=${fixture.shopId}`);
@@ -1761,7 +1406,7 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
       ).toBeVisible();
       await page.screenshot({
         fullPage: true,
-        path: "docs/TASKS/EVIDENCE/TASK-079/browser/browser-products-import-supplier-dialog-smoke.png",
+        path: testInfo.outputPath("browser-products-import-supplier-dialog-smoke.png"),
       });
     } finally {
       const cleanup = await fixture.cleanup();
@@ -1785,17 +1430,19 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
     try {
       await signInWithTask035Credentials(page, fixture);
 
-      const managerSession = await createTask035StaffWebSession(
-        runtime,
-        fixture,
-        fixture.staffManagerId,
-      );
-
-      await setTask035StaffWebCookie(page, managerSession);
-      await page.goto("/shop");
+      await submitTask035ShopCode(page, fixture.shopCode, fixture.staffManagerCode, fixture.staffManagerCredential);
+      await expect(page).toHaveURL((url) => url.pathname === "/shop/products");
+      await expect.poll(async () => (await page.context().cookies()).some((cookie) =>
+        cookie.name === "mc_staff_web_session" && cookie.httpOnly,
+      )).toBe(true);
+      expect(task035Sql(fixture.database, "COUNT", "public.staff_web_sessions", `
+        select count(*) from public.staff_web_sessions
+        where shop_id = ${fixtureLiteral(fixture.shopId)}
+          and staff_id = ${fixtureLiteral(fixture.staffManagerId)} and status = 'active';
+      `)).toBe("1");
 
       await expect(
-        page.getByRole("heading", { level: 1, name: "Shop Overview" }),
+        page.getByRole("heading", { level: 1, name: "Products" }),
       ).toBeVisible();
       await expect(page.getByText(fixture.shopName).first()).toBeVisible();
       await expect(page.locator("#shop-switcher")).toHaveCount(0);
@@ -1810,20 +1457,24 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
         {
           heading: "Products",
           path: "/shop/products",
-          text: fixture.productName,
+          text: "No shop catalog products are visible",
         },
         {
           heading: "POS / Staff",
           path: "/shop/staff",
           text: fixture.staffManagerCode,
         },
-        { heading: "POS Live", path: "/shop/pos", text: "TASK035_SMOKE" },
+        { heading: "POS Revenue", path: "/shop/pos", text: "No synchronized POS sales." },
       ]) {
         await page.goto(`${route.path}?shop_id=${fixture.shopId}`);
         await expect(
           page.getByRole("heading", { level: 1, name: route.heading }),
         ).toBeVisible();
         await expect(page.getByText(route.text).first()).toBeVisible();
+        if (route.path === "/shop/products") {
+          // Current staff sessions have no lease-bound product-list read.
+          await expect(page.getByText(fixture.productName)).toHaveCount(0);
+        }
         await expect(page.locator("#shop-switcher")).toHaveCount(0);
         await expect(
           page.getByLabel("Shop status").getByText("Shop Manager"),
@@ -1838,9 +1489,8 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
       }
 
       await page.goto(`/shop?shop_id=${fixture.blockedShopId}`);
-      await expect(
-        page.getByRole("heading", { level: 1, name: "Shop Overview" }),
-      ).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Admin Console" })).toBeVisible();
+      await expect(page.getByText("Unauthorized", { exact: true })).toBeVisible();
       await expect(page.locator("#shop-switcher")).toHaveCount(0);
       await expect(
         page.getByLabel("Shop status").getByText("Shop Manager"),
@@ -1864,6 +1514,11 @@ test.describe("TASK-035 Shop Admin authenticated smoke harness", () => {
         }),
       ).toBeVisible();
 
+      await submitTask035ShopCode(page, fixture.shopCode, fixture.staffCode, fixture.cashierCredential);
+      await expect(page.getByRole("alert").filter({ hasText: "Sign-in was blocked." })).toBeVisible();
+      await expect(page).toHaveURL((url) => url.pathname === "/auth/login");
+      expect((await page.context().cookies()).some((cookie) => cookie.name === "mc_staff_web_session")).toBe(false);
+      // A stale row alone cannot admit a cashier either.
       const cashierSession = await createTask035StaffWebSession(
         runtime,
         fixture,

@@ -2,6 +2,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   assertTargetEnv,
+  localSupabaseStatusArgs,
   parseSupabaseStatusEnv,
   readLinkedProjectRef,
 } from "./target-guardrails.mjs";
@@ -16,11 +17,7 @@ function fail(message) {
 function loadLocalSupabaseEnv(env) {
   let output = "";
   const workdir = env.LOCAL_SUPABASE_WORKDIR?.trim();
-  const statusArgs = ["status", "--output", "env"];
-
-  if (workdir) {
-    statusArgs.push("--workdir", workdir);
-  }
+  const statusArgs = localSupabaseStatusArgs(workdir);
 
   try {
     output = execFileSync("supabase", statusArgs, {
