@@ -2,12 +2,37 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 
 const root = process.cwd();
 
 function readProjectFile(relativePath) {
   return readFileSync(join(root, relativePath), "utf8");
 }
+
+test("TASK-015 history detail accepts the UUID published by supplier import receipts", () => {
+  const historyModel = readProjectFile("src/server/shop-admin/history-read-model.ts");
+  const { outputText } = ts.transpileModule(historyModel, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  runInNewContext(outputText, { exports, require: () => ({}) });
+
+  const receiptId = "75f2ce47-708f-5c82-ab46-f0a760c659b1";
+  const parse = exports.parseHistoryEntryId;
+  const receiptEntry = { kind: "shared_sheet_session", value: receiptId };
+
+  assert.deepEqual({ ...parse(receiptId) }, receiptEntry);
+  assert.deepEqual({ ...parse(`session%3A${receiptId}`) }, receiptEntry);
+  assert.deepEqual({ ...parse("session:legacy-entry") }, {
+    kind: "shared_sheet_session",
+    value: "legacy-entry",
+  });
+  assert.deepEqual({ ...parse("sync:42") }, { kind: "sync_event", value: "42" });
+  assert.equal(parse(`${receiptId}/outside`).kind, "invalid");
+  assert.equal(parse("%zz").kind, "invalid");
+});
 
 test("TASK-015 mobile history read model is mapped, redacted, and distinct from audit logs", () => {
   const readModelPath = "src/server/shop-admin/history-read-model.ts";

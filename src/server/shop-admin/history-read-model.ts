@@ -2022,6 +2022,9 @@ type ParsedHistoryEntry =
       value: string;
     };
 
+const HISTORY_REMOTE_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export function parseHistoryEntryId(entryId: string): ParsedHistoryEntry {
   let normalized: string;
 
@@ -2045,6 +2048,10 @@ export function parseHistoryEntryId(entryId: string): ParsedHistoryEntry {
     if (remoteId.length > 0 && remoteId.length <= 160) {
       return { kind: "shared_sheet_session", value: remoteId };
     }
+  }
+
+  if (HISTORY_REMOTE_UUID_PATTERN.test(normalized)) {
+    return { kind: "shared_sheet_session", value: normalized };
   }
 
   return { kind: "invalid", value: normalized };
