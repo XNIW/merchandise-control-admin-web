@@ -249,3 +249,117 @@ test("cross-platform sync-event read accepts a platform-global legacy row", asyn
     await cleanup();
   }
 });
+
+test("platform overview redacts projected other sources without losing any event", async () => {
+  const { cleanup, module } = await loadBoundaryModule();
+  try {
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      row({
+        id: String(300 - i),
+        ...(i < 10
+          ? {
+              source: "other",
+              metadata: { status: "success" },
+              client_event_key: "c".repeat(64),
+              source_device_key: "d".repeat(64),
+              batch_id: SHOP_B,
+              registered_shop_device_id: OWNER_B,
+              ...(i === 0 ? { requires_full_recovery: true, entity_ids: null } : {}),
+            }
+          : {}),
+      }),
+    );
+    const result = await module.readSafeSyncEvents(
+      supabaseReturning({
+        ...envelope(rows[0], { kind: "platform_global", shopId: null }),
+        rows,
+        totalCount: 312,
+      }),
+      { limit: 300 },
+    );
+    assert.equal(result.error, null);
+    assert.equal(result.data.totalCount, 312);
+    assert.equal(result.data.rows.length, 300);
+    assert.equal(result.data.maxId, "300");
+    for (const [index, item] of result.data.rows.entries()) {
+      assert.equal(item.eventId, rows[index].id);
+      assert.equal(item.requiresFullRecovery, index < 10);
+      if (index >= 10) {
+        assert.equal(item.source, "database_atomic");
+        assert.deepEqual(item.entityIds, rows[index].entity_ids);
+        continue;
+      }
+      assert.equal(item.domain, "unsupported");
+      assert.equal(item.eventType, "unsupported");
+      assert.equal(item.source, "other");
+      assert.deepEqual(item.metadata, {});
+      for (const key of ["entityIds", "clientEventKey", "sourceDeviceKey",
+        "registeredShopDeviceId", "batchId"]) {
+        assert.equal(item[key], null, key);
+      }
+    }
+    const count = await module.readSafeSyncEvents(
+      supabaseReturning(envelope(rows[1], {
+        kind: "platform_global", shopId: null, ownerUserId: OWNER_A,
+      })),
+      { ownerUserId: OWNER_A, limit: 1 },
+    );
+    assert.equal(count.error, null);
+    assert.equal(count.data.rows[0].requiresFullRecovery, true);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("projected source handling preserves scope, payload and envelope rejection", async () => {
+  const { cleanup, module } = await loadBoundaryModule();
+  try {
+    const base = row({ source: "other" });
+    const global = { kind: "platform_global", shopId: null };
+    const scope = envelope(base, global);
+    const reject = async (data, input = { limit: 10 }) => {
+      const result = await module.readSafeSyncEvents(supabaseReturning(data), input);
+      assert.equal(result.error, "sync_event_read_contract_invalid");
+      assert.equal(result.data, null);
+    };
+    for (const bad of [
+      { source: "unknown" }, { source: null }, { source: ["other"] },
+      { authorized_shop_id: SHOP_B }, { source_scope: "legacy_owner_bridge" },
+      { source_device_key: "raw" }, { metadata: null }, { timestamp_valid: false },
+      { entity_ids: null }, { changed_count: 2 }, { requires_full_recovery: true },
+      { event_type: "unknown" }, { domain: "unsupported" },
+    ]) {
+      await reject(envelope({ ...base, ...bad }, global));
+    }
+    await reject(envelope(base), { shopId: SHOP_A, limit: 1 });
+    await reject(scope, { eventId: base.id, limit: 1 });
+    await reject(scope, { domains: ["catalog"], limit: 1 });
+    await reject(envelope(base, { ...global, ownerUserId: OWNER_B }),
+      { ownerUserId: OWNER_B, limit: 1 });
+    await reject({ ...scope, payloadBytes: 4_194_305 });
+    await reject({ ...scope, totalCount: 2, rows: [base, base] });
+    await reject({ ...scope, totalCount: 2, rows: [base, row({ id: "39", source: "raw" })] });
+  } finally {
+    await cleanup();
+  }
+});
+
+test("staff sync requires a canonical shop even for a masked platform event", async () => {
+  const { cleanup, module } = await loadBoundaryModule();
+  try {
+    const global = envelope(row({ source: "other" }), {
+      kind: "platform_global",
+      shopId: null,
+    });
+    for (const shopId of [null, undefined, "", "invalid", SHOP_A]) {
+      assert.equal(module.parseShopSyncEventRead(global, shopId, 1), null);
+    }
+    const masked = envelope(row({ source: "other" }));
+    assert.equal(module.parseShopSyncEventRead(masked, SHOP_A, 1), null);
+    const valid = module.parseShopSyncEventRead(envelope(row()), SHOP_A, 1);
+    assert.equal(valid?.scope.shopId, SHOP_A);
+    assert.equal(valid?.rows.length, 1);
+  } finally {
+    await cleanup();
+  }
+});

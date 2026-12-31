@@ -199,6 +199,15 @@ function parseRow(
     (value.domain === "history" &&
       (value.event_type === "history_changed" ||
         value.event_type === "history_tombstone"));
+  // The SQL projection masks an unlisted producer independently of event
+  // type. Only global Platform lists/counts can retain this as a redacted
+  // full-recovery marker. Validate the original row before removing fields.
+  const projectedOther =
+    supportedEventType &&
+    value.source === "other" &&
+    expected.shopId === null &&
+    expected.domains === null &&
+    expected.eventId === null;
   const unsupportedSentinel =
     value.domain === "unsupported" &&
     value.event_type === "unsupported" &&
@@ -232,7 +241,9 @@ function parseRow(
     (clientEventKey !== null && !HASH_PATTERN.test(clientEventKey)) ||
     (sourceDeviceKey !== null && !HASH_PATTERN.test(sourceDeviceKey)) ||
     (!supportedEventType && !unsupportedSentinel) ||
-    (supportedEventType && !SUPPORTED_SOURCES.has(String(value.source))) ||
+    (supportedEventType &&
+      !projectedOther &&
+      !SUPPORTED_SOURCES.has(String(value.source))) ||
     (expected.domains !== null &&
       value.domain !== "unsupported" &&
       !expected.domains.includes(
@@ -277,7 +288,7 @@ function parseRow(
     return null;
   }
 
-  return {
+  const parsed: SafeSyncEventRow = {
     authorizedShopId: normalizedAuthorizedShopId,
     batchId: normalizedBatchId,
     changedCount: value.changed_count,
@@ -297,6 +308,21 @@ function parseRow(
     sourceDeviceKey,
     sourceScope: value.source_scope,
     storeId: normalizedStoreId,
+  };
+  if (!projectedOther) {
+    return parsed;
+  }
+  return {
+    ...parsed,
+    batchId: null,
+    clientEventKey: null,
+    domain: "unsupported",
+    entityIds: null,
+    eventType: "unsupported",
+    metadata: {},
+    registeredShopDeviceId: null,
+    requiresFullRecovery: true,
+    sourceDeviceKey: null,
   };
 }
 
@@ -406,6 +432,7 @@ function parseEnvelope(
 // nested result here as well, rather than duplicating or relaxing its contract.
 export function parseShopSyncEventRead(value:unknown, shopId:string, limit:number,
   eventId:string|null = null, domains:NormalizedReadInput["domains"] = null) {
+  if (!isCanonicalPostgresUuid(shopId)) return null;
   return parseEnvelope(value,{shopId,limit,eventId,domains,ownerUserId:null});
 }
 
