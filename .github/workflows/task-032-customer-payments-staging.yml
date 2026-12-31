@@ -28,7 +28,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  concurrency-local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.109.0
+      - run: python3 -B scripts/testing/task032/test_local.py
+      - name: Verify simultaneous commits and isolated teardown
+        run: npm run test:storefront:customer-payment-concurrency
+
   apply-customer-payments:
+    needs: concurrency-local
     uses: ./.github/workflows/storefront-v1-staging-migrations.yml
     with:
       mode: apply
@@ -118,15 +135,7 @@ jobs:
               "$SOURCE_DB_URL" \
               -f /workspace/supabase/tests/storefront_v1_customer_payments.sql \
               > _task032-evidence/pgtap.txt
-
-      - name: Verify payment create concurrency and cleanup
-        env:
-          STOREFRONT_PAYMENT_ALLOW_REMOTE: APPLY_STOREFRONT_V1_STAGING_PAYMENT
-        run: |
-          set -euo pipefail
-          export STOREFRONT_PAYMENT_DB_URL="$(cat _task032-db-url)"
-          npm run test:storefront:customer-payment-concurrency |
-            tee _task032-evidence/concurrency.txt
+          python3 -B scripts/testing/task032/plan.py < _task032-evidence/pgtap.txt
 
       - name: Verify deployed security and production-off posture
         run: |
