@@ -368,8 +368,21 @@ test("TASK-072 Android and iOS use stable install IDs with redacted metadata", m
     iosAutomaticWriter,
     /sourceDeviceID: scope\.deviceInstallID/,
   );
-  assert.match(
-    iosHistoryFactory,
-    /let sourceDeviceID = try DeviceInstallIDStore\(\)\.requireDeviceInstallID\(\)[\s\S]*sourceDeviceID: sourceDeviceID/,
+  // L'ID deve provenire dalla stessa installazione e dallo stesso negozio
+  // verificati all'avvio e immediatamente prima della registrazione.
+  const policy = readExternalFile(
+    iosRoot,
+    "iOSMerchandiseControl/Sync/Policy/Task126SyncPolicy.swift",
   );
+  const capture = functionBody(policy, "static func captureAutomaticScope(", "private static func observeCaptureAutomaticScope(");
+  const observed = functionBody(policy, "private static func observeCaptureAutomaticScope(", "static func revalidateAutomaticScope(");
+  for (const body of [capture, observed]) {
+    assert.match(body, /let deviceInstallID = try (?:observation\.required\("device-install", \{\s*try )?DeviceInstallIDStore\(defaults: defaults\)\s*\.requireDeviceInstallID\(\)/);
+    assert.match(body, /return Task126VerifiedOwnerStoreScope\(\s*ownerUserID: ownerUserID,[\s\S]*?shopID: selectedShop\.shopID,[\s\S]*?deviceInstallID: deviceInstallID,/);
+  }
+  assert.match(policy, /static func revalidateAutomaticScope\([\s\S]*?let current = try captureAutomaticScope\(\s*ownerUserID: expected\.ownerUserID,[\s\S]*?guard current == expected else \{[\s\S]*?throw Task126OwnerStoreGateError\.scopeChanged/);
+  const sync = functionBody(iosHistoryFactory, "func syncHistorySessions(", "private nonisolated static func recordHistorySyncEvent(");
+  assert.match(sync, /let scope = try Task126OwnerStoreGate\.captureAutomaticScope\(ownerUserID: ownerUserID\)/);
+  assert.equal(sync.match(/try await Self\.recordHistorySyncEvent\(\s*recorder: recorder,\s*scope: scope,/g)?.length, 2);
+  assert.match(iosHistoryFactory, /func recordHistorySyncEvent\([\s\S]*?scope: Task126VerifiedOwnerStoreScope,[\s\S]*?shopID: scope\.shopID,\s*source: "ios_history_session_push",\s*sourceDeviceID: scope\.deviceInstallID,[\s\S]*?\)\s*try Task126OwnerStoreGate\.revalidateAutomaticScope\(scope\)\s*_ = try await Task126OwnerStoreGate\.withAutomaticScope\(scope\) \{\s*try await recorder\.record\(request\)/);
 });

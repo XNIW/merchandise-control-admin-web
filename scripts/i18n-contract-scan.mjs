@@ -310,7 +310,19 @@ function validatePosDynamicBindings(errors) {
   const flight = body(flightSource, "RunAsync");
   const resultWrites = assignments(flight, "ResultCode", ";},");
   const diagnosticPath = `${wpf}Pos/Dialogs/PrinterSettingsViewModel.cs`;
-  const diagnostics = body(read(diagnosticPath), "ReadQueueDiagnosticsAsync");
+  const printer = read(diagnosticPath);
+  const diagnostics = body(printer, "ReadQueueDiagnosticsAsync");
+  // Il lettore sostituibile nei test deve restare collegato all'adattatore
+  // originale in tutta la superficie WPF distribuita.
+  const delegated = count(printer.code, "ReadQueueAsync") === 2 &&
+    contains(printer, "internal Func<string, Task<DiagnosticResult<PrinterQueueDiagnostic>>> ReadQueueAsync { get; set; } = WindowsPrinterDiagnostics.ReadAsync;") &&
+    contains(diagnostics, "var name = SelectedQueueName.Trim();") &&
+    contains(diagnostics, "var result = await ReadQueueAsync(name).ConfigureAwait(true); if (_disposed || version != SelectionVersion) return;") &&
+    collectFiles(join(posRoot, wpf), (p) => p.endsWith(".cs")).every((file) => {
+      if (posRelativePath(file) === diagnosticPath) return true;
+      const source = readFileSync(file, "utf8");
+      return !source.includes("ReadQueueAsync") || count(csharpSourceViews(source).code, "ReadQueueAsync") === 0;
+    });
   const adapter = body(read(`${wpf}Printing/WindowsPrinterDiagnostics.cs`), "ReadAsync");
   if (!contains(flightSource, 'public bool Completed => ResultCode == "completed";') ||
       !contains(flightSource, "public string ResultCode { get; internal set; }") ||
@@ -319,7 +331,7 @@ function validatePosDynamicBindings(errors) {
       count(adapter.code, "return") !== 3 || !contains(adapter, "return Flight.RunAsync(name, () =>") ||
       count(diagnostics.code, "result") !== 5 || assignments(diagnostics, "result").length !== 1 ||
       !contains(diagnostics, 'PosLocalization.T("hardware.diagnostic." + (result.Completed ? "unavailable" : result.ResultCode))') ||
-      !contains(diagnostics, "var result = await WindowsPrinterDiagnostics.ReadAsync(ResolveReceiptPrinter()?.Name ?? PrinterName).ConfigureAwait(true);")) fail(diagnosticPath, "diagnostic result to sink");
+      (!delegated && !contains(diagnostics, "var result = await WindowsPrinterDiagnostics.ReadAsync(ResolveReceiptPrinter()?.Name ?? PrinterName).ConfigureAwait(true);"))) fail(diagnosticPath, "diagnostic result to sink");
 }
 
 const requiredAdminExactKeys = [
@@ -1086,6 +1098,23 @@ function shouldIgnoreCsharpUiLine(line) {
   );
 }
 
+// Eccezione tecnica ammessa solo nella guardia della pagina prodotti.
+// Se la UI espone il messaggio originale la verifica deve fallire.
+function catalogGuardLine(path, source) {
+  if (path !== "src/Win7POS.Wpf/Products/ProductsViewModel.cs") return -1;
+  const { active, code } = csharpSourceViews(source);
+  const message = 'throw new InvalidOperationException("Catalog changed before publishing the product page.");';
+  const index = active.indexOf(message);
+  if (index < 0 || !code.startsWith("throw", index) || active.lastIndexOf(message) !== index) return -1;
+  const prefix = code.slice(0, index);
+  const guard = prefix.lastIndexOf("private async Task LoadPageCoreAsync(int targetPage)");
+  if (guard < 0 || !/\btry\s*\{[^{}]*if \(page\.CatalogRevision != CatalogEvents\.Revision\)\s*$/.test(prefix.slice(guard))) return -1;
+  const suffix = active.slice(index + message.length);
+  if (!/^[^{}]*\{[^{}]*\}[^{}]*\}\s*catch \(Exception ex\)\s*\{\s*StatusMessage = PosLocalization\.F\("products\.searchError", SafeOperatorError\(\)\);\s*_logger\.LogError\(ex, "Products search failed"\);\s*\}/.test(suffix)) return -1;
+  if (!/private static string SafeOperatorError\(\)\s*\{\s*return PosLocalization\.T\("app\.genericErrorCheckLog"\);\s*\}/.test(active)) return -1;
+  return prefix.split("\n").length - 1;
+}
+
 function scanPosCsharpHardcodedText() {
   const findings = [];
   const allowedTechnical = [];
@@ -1098,6 +1127,7 @@ function scanPosCsharpHardcodedText() {
     const source = readFileSync(join(posRoot, relativePath), "utf8");
     const lines = source.split(/\r?\n/);
     const scope = posUiScope(relativePath);
+    const technicalGuard = catalogGuardLine(relativePath, source);
 
     lines.forEach((line, index) => {
       if (shouldIgnoreCsharpUiLine(line) || !isCsharpUiLiteralContext(line)) {
@@ -1112,7 +1142,10 @@ function scanPosCsharpHardcodedText() {
         }
 
         const scoped = scopedTechnicalCsharpLiterals.get(`${relativePath}|${trimmed}`);
-        const reason = technicalLiteralReason(trimmed) ?? (scoped?.context.test(line) ? scoped.reason : null);
+        const reason = index === technicalGuard &&
+          line.trim() === 'throw new InvalidOperationException("Catalog changed before publishing the product page.");'
+          ? "Conflitto di revisione gestito con messaggio localizzato nella pagina prodotti"
+          : technicalLiteralReason(trimmed) ?? (scoped?.context.test(line) ? scoped.reason : null);
         const finding = {
           context: "csharp",
           line: index + 1,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
@@ -242,28 +242,34 @@ test("i18n scanner validates runtime registration forms and bounded dynamic fami
     stdio: "pipe",
   });
   try {
-    cpSync(join(posRoot, wpf), join(fixture, wpf), {
-      recursive: true,
-      filter: (path) => !/(?:^|[\\/])(?:bin|obj)(?:[\\/]|$)/.test(path) &&
-        (statSync(path).isDirectory() || /\.(?:cs|xaml)$/.test(path)),
-    });
+    // Le copie delle sorgenti esterne possono essere in sola lettura.
+    // Crea solo file privati modificabili, senza ereditare i permessi di origine.
+    function copySource(path) {
+      const source = join(posRoot, path);
+      const target = join(fixture, path);
+      assert.ok(lstatSync(source).isFile(), path);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const contents = readFileSync(source, "utf8").replace(/\r\n/g, "\n");
+      writeFileSync(target, contents, { flag: "wx", mode: 0o600 });
+    }
+    function copyWpf(path) {
+      for (const entry of readdirSync(join(posRoot, path), { withFileTypes: true })) {
+        if (entry.name === "bin" || entry.name === "obj") continue;
+        const child = join(path, entry.name);
+        assert.ok(!entry.isSymbolicLink(), child);
+        if (entry.isDirectory()) copyWpf(child);
+        else if (/\.(?:cs|xaml)$/.test(entry.name)) copySource(child);
+      }
+    }
+    copyWpf(wpf);
     for (const path of [
       "src/Win7POS.Core/Pos/CustomerDisplaySettings.cs",
       "src/Win7POS.Core/Hardware/SingleFlightDiagnostic.cs",
       "src/Win7POS.Core/Reports/SalesReportEntry.cs",
       "src/Win7POS.Data/Operations/SettingsOperationsService.cs",
     ]) {
-      cpSync(join(posRoot, path), join(fixture, path), { recursive: true });
+      copySource(path);
     }
-    // Mutation regexes operate on canonical source lines on both Windows and CI.
-    const canonicalize = directory => {
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
-        const path = join(directory, entry.name);
-        if (entry.isDirectory()) canonicalize(path);
-        else writeFileSync(path, readFileSync(path, "utf8").replace(/\r\n/g, "\n"));
-      }
-    };
-    canonicalize(fixture);
     const result = JSON.parse(run());
     assert.equal(result.status, "pass");
     assert.equal(result.POS_CORE_UI_HARDCODED.count, 0);
@@ -324,6 +330,11 @@ test("i18n scanner validates runtime registration forms and bounded dynamic fami
       [direct, (source) => source.replace('"Cancelando la operación de importación..."', '"Cancelando la operación {99}..."'), /pos:es: placeholder mismatch in supplierExcelImport\.statusOperationCancelling/],
       [recovery, (source) => source.replace('"Admin confirmó {0}/{1} filas · {2}/{3} partes."', '"Admin confirmó filas."'), /pos:es: placeholder mismatch in importRecovery\.planProgress/],
       [direct, (source) => source.replace(/(.*catalog\["en"\]\["supplierExcelImport.statusOperationCancelling"\].*\n)/, "$1$1"), /duplicate translation key supplierExcelImport\.statusOperationCancelling for en/],
+      ["src/Win7POS.Wpf/Products/ProductsViewModel.cs", (source) => source.replace('throw new InvalidOperationException("Catalog changed before publishing the product page.");', 'ShowError("Catalog changed before publishing the product page.");'), /hardcoded UI text.*Catalog changed/],
+      ["src/Win7POS.Wpf/Products/ProductsViewModel.cs", (source) => source.replace('StatusMessage = PosLocalization.F("products.searchError", SafeOperatorError());', 'StatusMessage = ex.Message;'), /hardcoded UI text.*Catalog changed/],
+      ["src/Win7POS.Wpf/Pos/Dialogs/PrinterSettingsViewModel.cs", (source) => source.replace('= WindowsPrinterDiagnostics.ReadAsync;', '= Unchecked.ReadAsync;'), /unsupported dynamic translation binding diagnostic/],
+      ["src/Win7POS.Wpf/Pos/Dialogs/PrinterSettingsViewModel.cs", (source) => source.replace('var result = await ReadQueueAsync(name)', 'var result = await Unchecked(name)'), /unsupported dynamic translation binding diagnostic/],
+      ["src/Win7POS.Wpf/AnotherReader.cs", () => 'class AnotherReader { void Set(PrinterSettingsViewModel vm) { vm.ReadQueueAsync = Unchecked; } }', /unsupported dynamic translation binding diagnostic/],
       [hardware, (source) => source.replace(/^.*new TranslationEntry\("hardware.diagnostic.busy",.*\n/m, ""), /missing dynamic translation key hardware\.diagnostic\.busy/],
       ["src/Win7POS.Core/Pos/CustomerDisplaySettings.cs", (source) => source.replace("CustomerDisplayLogoPosition { Left, Center }", "CustomerDisplayLogoPosition { Left, Center, Right }"), /dynamic translation domain changed/],
       [presentation, (source) => source.replace('"importRecovery." + FieldKey(issue.Field)', '"importRecovery." + unboundedSuffix'), /missing loc key importRecovery\./],
@@ -623,7 +634,26 @@ test("Win7POS localization static harness covers fallback, persistence, receipts
   assert.match(receiptPrinter, /SaleCodeForBarcode/);
   assert.doesNotMatch(receiptPrinter, /Receipt:|Boleta:|Scontrino:|小票:/);
   assert.match(workflowService, /ExtractSaleCodeForBarcode/);
-  assert.match(workflowService, /GetLastSaleCodeAsync/);
+  // Il testo e il codice a barre devono appartenere alla stessa vendita.
+  const receipt = maskCSharpComments(workflowService);
+  const reprint = maskCSharpComments(readPosFile("src/Win7POS.Wpf/Pos/PosViewModel.cs"));
+  assert.match(receipt, /ReadLastReceiptAsync\(bool use42\)\s*\{\s*await _gate\.WaitAsync\(\)\.ConfigureAwait\(false\);\s*try\s*\{\s*if \(_lastCompletedSale == null\)\s*return \(string\.Empty, string\.Empty\);\s*var shop = await GetReceiptShopInfoNoLockAsync\(_lastCompletedSale\.Sale\)\.ConfigureAwait\(false\);\s*return \(BuildReceiptPreview\(_lastCompletedSale, use42, shop\), _lastCompletedSale\.Sale\.Code\);\s*\}\s*finally\s*\{\s*_gate\.Release\(\);/);
+  const snapshot = 'var last = await _service.ReadLastReceiptAsync(UseReceipt42).ConfigureAwait(true);';
+  const sequence = [
+    snapshot,
+    'var text = last.Text;',
+    'if (string.IsNullOrWhiteSpace(text)) {',
+    'SetStatus(PosLocalization.Current.Text("printer.noReceipt"), PosNoticeSeverity.Warning);',
+    'return; }',
+    'var saleCode = last.Code;',
+    'await PrintReceiptAsync( text, string.IsNullOrWhiteSpace(saleCode) ? "LAST" : "LAST_" + saleCode,'
+  ].join(" ");
+  const usesOneSnapshot = (source) =>
+    source.match(/\bReadLastReceiptAsync\s*\(/g)?.length === 1 &&
+    source.replace(/\s+/g, " ").includes(sequence);
+  assert.ok(usesOneSnapshot(reprint));
+  assert.equal(usesOneSnapshot(reprint.replace("var saleCode = last.Code;", snapshot + " var saleCode = last.Code;")), false);
+  assert.doesNotMatch(reprint, /\bGetLastSaleCodeAsync\s*\(/);
 
   for (const [file, requiredRefresh] of [
     ["src/Win7POS.Wpf/Pos/Dialogs/DailyReportViewModel.cs", /OnLanguageChanged/],
