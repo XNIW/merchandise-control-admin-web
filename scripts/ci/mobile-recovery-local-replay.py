@@ -18,6 +18,7 @@ NATIVE_EMPTY = '20261108051044_asus_019_native_empty_catalog_scope.sql'
 NATIVE_EMPTY_SHA = 'af69667d6e8e9988a833c4cb2b818c4378061cbc6869c4821b29aa5e64e379ce'
 NATIVE_EMPTY_BODY_MD5 = '9622c4d3a4c793a7803d730b8a8c51d4'
 REVIEWED_EXTENSIONS = {
+    '20261231210101_pos_reversal_stock_proof.sql': {'sha256':'68900503a6cefb40634b4ed46b92b46ab9a04f400c01b732b45dfc4f990e75b9','additionalAssertions':53,'testFile':'supabase/tests/pos_reversal_stock_proof.sql'},
     '20261225095500_mobile_catalog_product_receipts_v1.sql': {'sha256':'5d28f0ae7587202ff8de39391a6e1dc3351035fd9ead57e860af9e04a216c002','additionalAssertions':38,'testFile':'supabase/tests/mobile_catalog_product_receipts.sql'},
     '20261222122157_mobile_catalog_page_v1.sql': {'sha256':'b8264db65f711d75f6f86957d24d3b28dd32c30f90bb7cf09052c9e0a3908b28','additionalAssertions':36,'testFile':'supabase/tests/mobile_catalog_page.sql'},
     '20261215104340_guard_inventory_product_finite_stock.sql': {'sha256':'7c13b3a272632504737c6a5d6ca73492a04099ef310294ca85bda4f899ea1ed9','additionalAssertions':29,'testFile':'supabase/tests/inventory_product_finite_stock.sql'},
