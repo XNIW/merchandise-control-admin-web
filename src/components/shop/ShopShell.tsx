@@ -511,6 +511,8 @@ export function ShopShell({
   const [pendingNavigation, setPendingNavigation] = useState<{
     key: ShopSectionKey;
     label: string;
+    originPathname: string;
+    originShopId: string | null;
     targetPathname: string;
     targetShopId: string | null;
   } | null>(null);
@@ -527,20 +529,39 @@ export function ShopShell({
     pendingNavigation !== null &&
     pathname === pendingNavigation.targetPathname &&
     currentShopId === pendingNavigation.targetShopId;
-  const visiblePendingNavigation = pendingNavigationTargetReached
-    ? null
-    : pendingNavigation;
+  // Una navigazione conclusa o superata non deve riapparire con Indietro
+  // o con un altro negozio quando App Router mantiene montata la shell.
+  const navigationFinished = pendingNavigation !== null && (
+    pendingNavigationTargetReached ||
+    pathname !== pendingNavigation.originPathname ||
+    currentShopId !== pendingNavigation.originShopId
+  );
+  if (navigationFinished) {
+    setPendingNavigation(null);
+    setOptimisticActive(null);
+  }
+  const visiblePendingNavigation = navigationFinished ? null : pendingNavigation;
   const currentActive =
     visiblePendingNavigation?.key ??
     (optimisticActive?.originPathname === pathname
       ? optimisticActive.key
       : pathnameActive ?? "overview");
+  const requestedShop = availableShops.find((shop) => shop.shopId === requestedShopId);
+  const storefront = pathname === "/shop/storefront" && !courierOnly;
+  // Dopo il diniego non presentare il negozio predefinito come ambito della pagina.
+  const unrecognizedShop = storefront && Boolean(requestedShopId) && !requestedShop;
   const hasMultipleShops = availableShops.length > 1;
-  const canSwitchShops = principalKind === "personal_account" && hasMultipleShops;
-  const selectedShop =
-    availableShops.find((shop) => shop.shopId === requestedShopId) ??
-    availableShops.find((shop) => shop.shopId === selectedShopId) ??
-    availableShops[0];
+  const canSwitchShops =
+    (principalKind === "personal_account" && hasMultipleShops) ||
+    (principalKind === "personal_account" && unrecognizedShop && availableShops.length > 0);
+  const selectedShop = unrecognizedShop
+    ? undefined
+    : requestedShop ??
+      availableShops.find((shop) => shop.shopId === selectedShopId) ??
+      availableShops[0];
+  const displayedRole = storefront && selectedShop && principalKind === "personal_account"
+    ? formatRole(selectedShop.role, labels)
+    : principalRoleLabel ?? (selectedShop ? formatRole(selectedShop.role, labels) : labels.adminConsole);
   const activeShopId = selectedShop?.shopId ?? null;
   const selectedShopName = shopDisplayName(selectedShop, labels);
   const selectedShopIdentity = shopIdentityLine(selectedShop, labels);
@@ -798,6 +819,8 @@ export function ShopShell({
     setPendingNavigation({
       key,
       label,
+      originPathname: pathname,
+      originShopId: currentShopId,
       targetPathname: target.pathname,
       targetShopId,
     });
@@ -836,13 +859,24 @@ export function ShopShell({
               </div>
             </div>
 
-            <ShopNavigation
-              buildShopHref={buildShopHref}
-              currentActive={currentActive}
-              labels={labels}
-              navigationSections={navigationSections}
-              onNavigate={handleNavigation}
-            />
+            {unrecognizedShop ? (
+              <div role="status" className="space-y-2 px-2 text-sm">
+                <p>{labels.noShopSelected}</p>
+                {!canSwitchShops ? (
+                  <Link href="/shop" prefetch={false} className="font-medium underline">
+                    {labels.adminConsole}
+                  </Link>
+                ) : null}
+              </div>
+            ) : (
+              <ShopNavigation
+                buildShopHref={buildShopHref}
+                currentActive={currentActive}
+                labels={labels}
+                navigationSections={navigationSections}
+                onNavigate={handleNavigation}
+              />
+            )}
 
             <div className="mt-auto hidden rounded-md border border-emerald-200 bg-emerald-50/70 p-2.5 lg:block">
               <p className="text-xs font-semibold uppercase tracking-normal text-emerald-900">
@@ -910,6 +944,7 @@ export function ShopShell({
                       onChange={handleShopChange}
                       className="h-11 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20 sm:w-auto md:h-9 md:min-w-52"
                     >
+                      {unrecognizedShop ? <option value="" disabled>{labels.noShopSelected}</option> : null}
                       {availableShops.map((shop) => (
                         <option key={shop.shopId} value={shop.shopId}>
                           {shopDisplayName(shop, labels)} ({shop.shopCode})
@@ -930,15 +965,17 @@ export function ShopShell({
                   locale={locale}
                   tone="emerald"
                 />
-                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
-                  {principalRoleLabel ?? (selectedShop
-                    ? formatRole(selectedShop.role, labels)
-                    : labels.adminConsole)}
-                </span>
+                {!unrecognizedShop ? (
+                  <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
+                    {displayedRole}
+                  </span>
+                ) : null}
                 {signInMethodLabel ? <span className="rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700">{signInMethodLabel}</span> : null}
-                <span className="rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">
-                  {labels.serverVerified}
-                </span>
+                {!unrecognizedShop ? (
+                  <span className="rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">
+                    {labels.serverVerified}
+                  </span>
+                ) : null}
                 <form
                   action={
                     principalKind === "pos_staff_manager"

@@ -1286,6 +1286,16 @@ export default async function StorefrontPage({ searchParams }: { searchParams: S
     sort: param(params, "sort"),
     status: param(params, "status"),
   });
+  if (model.status !== "ready") {
+    return (
+      <div className={SHOP_ADMIN_CONTENT_FRAME_CLASS}>
+        <section role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-5">
+          <h2 className="font-semibold text-amber-950">Storefront non disponibile</h2>
+          <p className="mt-1 text-sm text-amber-900">{model.reason}</p>
+        </section>
+      </div>
+    );
+  }
   const published = model.rows.filter((row) => row.publicationStatus === "published").length;
   const discounted = model.rows.filter((row) => row.compareAtPriceClp !== null && row.retailPriceClp !== null && row.compareAtPriceClp > row.retailPriceClp).length;
   const missingImages = model.rows.filter((row) => !row.publishedImageVersionId).length;
@@ -1300,7 +1310,7 @@ export default async function StorefrontPage({ searchParams }: { searchParams: S
         <Metric detail="Bloccano publish se l’immagine è obbligatoria" label="Immagine mancante" value={String(missingImages)} />
       </section>
       <nav aria-label="Sezioni Storefront" className="sticky top-0 z-20 flex gap-2 overflow-x-auto rounded-xl border border-zinc-200 bg-white/95 p-2 shadow-sm backdrop-blur">{areas.map(([key, label]) => <Link aria-current={area === key ? "page" : undefined} className={`min-h-11 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 ${area === key ? "bg-emerald-800 text-white" : "text-zinc-700 hover:bg-zinc-100"}`} href={buildHref(params, { area: key, page: null })} key={key}>{label}</Link>)}</nav>
-      {model.status !== "ready" ? <section className="rounded-md border border-amber-200 bg-amber-50 p-5"><h2 className="font-semibold text-amber-950">Storefront non disponibile</h2><p className="mt-1 text-sm text-amber-900">{model.reason}</p></section> : area === "catalog" ? <Catalog model={model} params={params} /> : area === "promotions" ? <Promotions model={model} params={params} /> : area === "images" ? <StorefrontImagesControl canManage={model.permissions.canManageImages} candidates={model.imageCandidates} images={model.images} shopId={model.selectedShopId!} /> : area === "preview" ? <Preview preview={model.preview} /> : area === "settings" ? <FulfillmentSettings model={model} /> : area === "payments" ? <PaymentSettings model={model} /> : area === "audit" ? <Audit model={model} /> : <PlaceholderArea area={area} model={model} />}
+      {area === "catalog" ? <Catalog model={model} params={params} /> : area === "promotions" ? <Promotions model={model} params={params} /> : area === "images" ? <StorefrontImagesControl canManage={model.permissions.canManageImages} candidates={model.imageCandidates} images={model.images} shopId={model.selectedShopId!} /> : area === "preview" ? <Preview preview={model.preview} /> : area === "settings" ? <FulfillmentSettings model={model} /> : area === "payments" ? <PaymentSettings model={model} /> : area === "audit" ? <Audit model={model} /> : <PlaceholderArea area={area} model={model} />}
     </div>
   );
 }
