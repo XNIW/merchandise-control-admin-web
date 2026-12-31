@@ -804,6 +804,20 @@ select
   'applied'
 from task030_runtime runtime;
 
+-- La vendita già accettata deve identificare la merce dell'ordine.
+insert into public.pos_sale_lines(
+  pos_sale_id, pos_sales_sync_batch_id, shop_id, client_line_id,
+  line_position, line_type, product_id, quantity, unit_price, line_total,
+  unit_amount_clp, amount_clp, stock_quantity_delta, stock_sync_status
+) values (
+  'f0000000-0000-4000-8000-000000030002',
+  'f0000000-0000-4000-8000-000000030001',
+  '10000000-0000-4000-8000-000000030001',
+  'task030-line', 1, 'item',
+  '40000000-0000-4000-8000-000000030001',
+  1, 1900, 1900, 1900, 1900, -1, 'applied'
+);
+
 set local role service_role;
 insert into task030_results(label, result)
 select 'completed', public.pos_customer_order_ack_v1(

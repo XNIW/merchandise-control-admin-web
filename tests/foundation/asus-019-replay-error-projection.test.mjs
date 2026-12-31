@@ -9,9 +9,10 @@ from pathlib import Path
 p=Path('scripts/ci/mobile-recovery-local-replay.py').resolve()
 spec=importlib.util.spec_from_file_location('reviewed_replay',p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 files=m.reviewed_extension_test_files(m.REVIEWED_EXTENSIONS)
-assert len(files)==39 and len(m.REVIEWED_EXTENSIONS)==45
-assert 67+len(files)==106 and 4375+sum(x['additionalAssertions'] for x in m.REVIEWED_EXTENSIONS.values())==5799
+assert len(files)==40 and len(m.REVIEWED_EXTENSIONS)==46
+assert 67+len(files)==107 and 4375+sum(x['additionalAssertions'] for x in m.REVIEWED_EXTENSIONS.values())==5827
 for name in [
+ '20261231210102_storefront_v1_pos_order_fiscal_lines.sql',
  '20261231210101_pos_reversal_stock_proof.sql',
  '20261225095500_mobile_catalog_product_receipts_v1.sql',
  '20261222122157_mobile_catalog_page_v1.sql',
